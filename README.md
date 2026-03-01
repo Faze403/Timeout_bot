@@ -21,7 +21,12 @@ npm i
 npm start
 ```
 
+직접 실행하려면 아래처럼 해도 됩니다.
+
+```bash
+node index.js
+```
+
 ## 설정 변경
 
 - 확률/시간은 `src/index.js`의 `TIMEOUT_PROBABILITY`, `TIMEOUT_MS`를 수정하면 됩니다.
-

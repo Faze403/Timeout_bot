@@ -46,4 +46,8 @@ client.on(Events.MessageCreate, async (message) => {
   }
 });
 
-client.login(token);
+client.login(token).catch((error) => {
+  // eslint-disable-next-line no-console
+  console.error('Failed to login. Check your DISCORD_TOKEN.', error);
+  process.exit(1);
+});

@@ -2,10 +2,10 @@
   "name": "timeout_bot",
   "version": "1.0.0",
   "description": "10% 확률로 유저를 10분 타임아웃시키는 Discord 봇 (discord.js)",
-  "main": "src/index.js",
+  "main": "index.js",
   "scripts": {
-    "start": "node src/index.js",
-    "dev": "node --watch src/index.js"
+    "start": "node index.js",
+    "dev": "node --watch index.js"
   },
   "keywords": [
     "discord",
@@ -19,8 +19,7 @@
     "node": ">=18"
   },
   "dependencies": {
-    "discord.js": "^14.0.0",
+    "discord.js": "^14.25.1",
     "dotenv": "^16.0.0"
   }
 }
-
