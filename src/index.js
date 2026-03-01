@@ -1,0 +1,49 @@
+require('dotenv').config();
+
+const { Client, Events, GatewayIntentBits } = require('discord.js');
+
+const TIMEOUT_MS = 10 * 60 * 1000; // 10 minutes
+const TIMEOUT_PROBABILITY = 0.1; // 10%
+
+const token = process.env.DISCORD_TOKEN;
+if (!token) {
+  // eslint-disable-next-line no-console
+  console.error('Missing DISCORD_TOKEN in environment (.env).');
+  process.exit(1);
+}
+
+const client = new Client({
+  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages],
+});
+
+client.once(Events.ClientReady, (readyClient) => {
+  // eslint-disable-next-line no-console
+  console.log(`Logged in as ${readyClient.user.tag}`);
+});
+
+client.on(Events.MessageCreate, async (message) => {
+  if (!message.guild) return;
+  if (!message.member) return;
+  if (message.author?.bot) return;
+
+  if (message.member.isCommunicationDisabled()) return;
+
+  let canTimeout = true;
+  try {
+    canTimeout = message.member.moderatable;
+  } catch {
+    canTimeout = true;
+  }
+  if (!canTimeout) return;
+
+  if (Math.random() >= TIMEOUT_PROBABILITY) return;
+
+  try {
+    await message.member.timeout(TIMEOUT_MS, 'Random 10% timeout on message');
+  } catch (error) {
+    // eslint-disable-next-line no-console
+    console.error('Failed to timeout member:', error);
+  }
+});
+
+client.login(token);
