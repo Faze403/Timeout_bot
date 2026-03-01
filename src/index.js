@@ -1,4 +1,6 @@
-require('dotenv').config();
+const path = require('node:path');
+const envPath = path.resolve(__dirname, '..', '.env');
+require('dotenv').config({ path: envPath });
 
 const { Client, Events, GatewayIntentBits } = require('discord.js');
 
@@ -8,7 +10,7 @@ const TIMEOUT_PROBABILITY = 0.1; // 10%
 const token = process.env.DISCORD_TOKEN;
 if (!token) {
   // eslint-disable-next-line no-console
-  console.error('Missing DISCORD_TOKEN in environment (.env).');
+  console.error(`Missing DISCORD_TOKEN. Create ${envPath} with DISCORD_TOKEN=YOUR_BOT_TOKEN`);
   process.exit(1);
 }
 

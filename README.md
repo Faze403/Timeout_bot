@@ -27,6 +27,13 @@ npm start
 node index.js
 ```
 
+## 문제 해결
+
+- `Missing DISCORD_TOKEN...`가 나오면, 프로젝트 루트에 `.env` 파일이 없는 경우가 대부분입니다.
+  - Windows(PowerShell): `Copy-Item .env.example .env`
+  - `.env` 파일 안에 `DISCORD_TOKEN=봇토큰` 형태로 넣어주세요. (따옴표 없이)
+  - 메모장으로 만들었다면 파일명이 `.env.txt`가 되지 않게 확장자도 확인하세요.
+
 ## 설정 변경
 
 - 확률/시간은 `src/index.js`의 `TIMEOUT_PROBABILITY`, `TIMEOUT_MS`를 수정하면 됩니다.
