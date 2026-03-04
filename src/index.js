@@ -5,7 +5,7 @@ require('dotenv').config({ path: envPath });
 const { Client, Events, GatewayIntentBits } = require('discord.js');
 
 const TIMEOUT_MS = 10 * 60 * 1000; // 10 minutes
-const TIMEOUT_PROBABILITY = 0.008; // 0.8%
+const TIMEOUT_PROBABILITY = 0.06; // 6%
 
 const token = process.env.DISCORD_TOKEN;
 if (!token) {
