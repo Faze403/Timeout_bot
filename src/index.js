@@ -42,6 +42,9 @@ client.on(Events.MessageCreate, async (message) => {
 
   try {
     await message.member.timeout(TIMEOUT_MS, 'Random 10% timeout on message');
+    await message.channel.send(
+      `${message.author}\n여러분!!! 저 됐어요!!!\n타임아웃 걸렸어요!!!!!`
+    );
   } catch (error) {
     // eslint-disable-next-line no-console
     console.error('Failed to timeout member:', error);
