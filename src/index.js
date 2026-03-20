@@ -4,8 +4,8 @@ require('dotenv').config({ path: envPath });
 
 const { Client, Events, GatewayIntentBits } = require('discord.js');
 
-const TIMEOUT_MS = 10 * 60 * 1000; // 10 minutes
-const TIMEOUT_PROBABILITY = 0.01; // 1%
+const TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
+const TIMEOUT_PROBABILITY = 0.08; // 0.8%
 
 const token = process.env.DISCORD_TOKEN;
 if (!token) {
@@ -43,7 +43,7 @@ client.on(Events.MessageCreate, async (message) => {
   try {
     await message.member.timeout(TIMEOUT_MS, 'Random 10% timeout on message');
     await message.channel.send(
-      `${message.author}\n여러분!!! 저 됐어요!!!\n타임아웃 걸렸어요!!!!!`
+      `${message.author}\n여러분!!! 저 됐어요!!!\n타임아웃 걸렸어요!!!!!\n-# 타임아웃에 걸릴 확률을 0.8%입니다.`
     );
   } catch (error) {
     // eslint-disable-next-line no-console
