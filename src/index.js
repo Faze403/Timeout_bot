@@ -1,4 +1,3 @@
-const fs = require('node:fs');
 const path = require('node:path');
 const envPath = path.resolve(__dirname, '..', '.env');
 require('dotenv').config({ path: envPath });
@@ -13,13 +12,9 @@ const {
 } = require('discord.js');
 
 const TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
-const TIMEOUT_PROBABILITY = 0.008; // 0.8%
+const TIMEOUT_PROBABILITY = 0.08; // 0.8%
 const MAX_TIMEOUT_MS = 28 * 24 * 60 * 60 * 1000;
-const PITY_START_ATTEMPT = 74;
-const PITY_GUARANTEE_ATTEMPT = 90;
 const COMMAND_NAME = 'to';
-const dataDirPath = path.resolve(__dirname, '..', 'data');
-const pityStatePath = path.join(dataDirPath, 'pity-state.json');
 const TIMEOUT_COMMAND = new SlashCommandBuilder()
   .setName(COMMAND_NAME)
   .setDescription('지정한 유저를 강제로 타임아웃합니다.')
@@ -44,78 +39,6 @@ if (!token) {
 const client = new Client({
   intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages],
 });
-
-function ensurePityStateFile() {
-  fs.mkdirSync(dataDirPath, { recursive: true });
-  if (!fs.existsSync(pityStatePath)) {
-    fs.writeFileSync(pityStatePath, '{}\n', 'utf8');
-  }
-}
-
-function loadPityState() {
-  ensurePityStateFile();
-
-  try {
-    const raw = fs.readFileSync(pityStatePath, 'utf8');
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch (error) {
-    // eslint-disable-next-line no-console
-    console.error('Failed to load pity state, starting with empty data:', error);
-    return {};
-  }
-}
-
-const pityState = loadPityState();
-
-function savePityState() {
-  fs.writeFileSync(pityStatePath, `${JSON.stringify(pityState, null, 2)}\n`, 'utf8');
-}
-
-function getPityKey(guildId, userId) {
-  return `${guildId}:${userId}`;
-}
-
-function getMissCount(guildId, userId) {
-  const value = pityState[getPityKey(guildId, userId)];
-  return Number.isInteger(value) && value >= 0 ? value : 0;
-}
-
-function setMissCount(guildId, userId, missCount) {
-  const key = getPityKey(guildId, userId);
-  if (missCount <= 0) {
-    delete pityState[key];
-  } else {
-    pityState[key] = missCount;
-  }
-
-  savePityState();
-}
-
-function getTimeoutProbability(missCount) {
-  const attempt = missCount + 1;
-  if (attempt < PITY_START_ATTEMPT) {
-    return TIMEOUT_PROBABILITY;
-  }
-
-  if (attempt >= PITY_GUARANTEE_ATTEMPT) {
-    return 1;
-  }
-
-  const totalPitySteps = PITY_GUARANTEE_ATTEMPT - PITY_START_ATTEMPT + 1;
-  const pityStep = attempt - PITY_START_ATTEMPT + 1;
-  const progress = pityStep / totalPitySteps;
-  return TIMEOUT_PROBABILITY + ((1 - TIMEOUT_PROBABILITY) * progress);
-}
-
-function formatProbability(probability) {
-  const percent = probability * 100;
-  if (Number.isInteger(percent)) {
-    return `${percent}%`;
-  }
-
-  return `${percent.toFixed(1)}%`;
-}
 
 function parseTimeoutDuration(input) {
   const normalized = input.trim().toLowerCase();
@@ -190,21 +113,11 @@ client.on(Events.MessageCreate, async (message) => {
   }
   if (!canTimeout) return;
 
-  const missCount = getMissCount(message.guild.id, message.author.id);
-  const currentProbability = getTimeoutProbability(missCount);
-  if (Math.random() >= currentProbability) {
-    setMissCount(message.guild.id, message.author.id, missCount + 1);
-    return;
-  }
+  if (Math.random() >= TIMEOUT_PROBABILITY) return;
 
   try {
-    await message.member.timeout(TIMEOUT_MS, 'Random timeout on message');
-    setMissCount(message.guild.id, message.author.id, 0);
-    await announceTimeout(
-      message.channel,
-      message.author,
-      `-# 이번 메시지의 타임아웃 확률은 ${formatProbability(currentProbability)}였습니다.`
-    );
+    await message.member.timeout(TIMEOUT_MS, 'Random 10% timeout on message');
+    await announceTimeout(message.channel, message.author, '-# 타임아웃에 걸릴 확률을 0.8%입니다.');
   } catch (error) {
     // eslint-disable-next-line no-console
     console.error('Failed to timeout member:', error);
@@ -275,7 +188,6 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
   try {
     await targetMember.timeout(durationMs, `Owner command timeout by ${interaction.user.tag}`);
-    setMissCount(interaction.guild.id, targetUser.id, 0);
     await interaction.reply({
       content: `${targetUser.tag}에게 ${timeInput} 타임아웃을 적용했습니다.`,
       flags: MessageFlags.Ephemeral,
