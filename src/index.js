@@ -8,7 +8,6 @@ const {
   Events,
   GatewayIntentBits,
   MessageFlags,
-  PermissionFlagsBits,
   SlashCommandBuilder,
 } = require('discord.js');
 
@@ -23,7 +22,6 @@ const pityStatePath = path.join(dataDirPath, 'pity-state.json');
 const TIMEOUT_COMMAND = new SlashCommandBuilder()
   .setName(COMMAND_NAME)
   .setDescription('지정한 유저를 강제로 타임아웃합니다.')
-  .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
   .addUserOption((option) =>
     option.setName('user').setDescription('타임아웃할 유저').setRequired(true)
   )
