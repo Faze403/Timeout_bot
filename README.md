@@ -1,6 +1,6 @@
 # Timeout_bot
 
-유저가 채팅을 치면 **10% 확률로 해당 유저를 10분 타임아웃** 시키는 Discord 봇입니다. (Node.js + discord.js)
+유저가 채팅을 치면 설정된 확률로 해당 유저를 타임아웃 시키는 Discord 봇입니다. (Node.js + discord.js)
 
 ## 준비물
 
@@ -37,6 +37,8 @@ node index.js
 ## 설정 변경
 
 - 확률/시간은 `src/index.js`의 `TIMEOUT_PROBABILITY`, `TIMEOUT_MS`를 수정하면 됩니다.
+- pity 시스템은 `src/index.js`의 `PITY_START_ATTEMPT`, `PITY_GUARANTEE_ATTEMPT`로 조정할 수 있습니다.
+- 유저별 pity 기록은 로컬 파일 `data/pity-state.json`에 저장되며, 봇을 껐다 켜도 유지됩니다.
 
 ## 슬래시 명령어
 
