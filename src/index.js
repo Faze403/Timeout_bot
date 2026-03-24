@@ -12,7 +12,7 @@ const {
 } = require('discord.js');
 
 const TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
-const TIMEOUT_PROBABILITY = 0.08; // 0.8%
+const TIMEOUT_PROBABILITY = 0.008; // 0.8%
 const MAX_TIMEOUT_MS = 28 * 24 * 60 * 60 * 1000;
 const COMMAND_NAME = 'to';
 const TIMEOUT_COMMAND = new SlashCommandBuilder()
