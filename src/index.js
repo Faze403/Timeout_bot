@@ -11,7 +11,7 @@ const {
   SlashCommandBuilder,
 } = require('discord.js');
 
-const TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
+const TIMEOUT_MS = 0.5 * 60 * 1000; // 30 second
 const TIMEOUT_PROBABILITY = 0.008; // 0.8%
 const MAX_TIMEOUT_MS = 28 * 24 * 60 * 60 * 1000;
 const COMMAND_NAME = 'to';
@@ -192,7 +192,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       content: `${targetUser.tag}에게 ${timeInput} 타임아웃을 적용했습니다.`,
       flags: MessageFlags.Ephemeral,
     });
-    await announceTimeout(interaction.channel, targetUser);
+    await announceTimeout(interaction.channel, targetUser, '-# 타임아웃에 걸릴 확률을 0.8%입니다.');
   } catch (error) {
     // eslint-disable-next-line no-console
     console.error('Failed to apply manual timeout:', error);
