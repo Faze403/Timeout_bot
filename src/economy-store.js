@@ -1,0 +1,380 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const { randomInt, randomUUID } = require('node:crypto');
+const { RULES, DRAW_PRIZES, drawPrize, ownerPrizePoints, koreaDay } = require('./economy-rules');
+const { drawPrizeCounts, distributeTargets } = require('./draw-sampler');
+const { applyPointEvents } = require('./draw-events');
+const { STOCK_RULES, STOCKS, findStock, validHoldings, validMarket, advanceMarket, marketQuote } = require('./stock-market');
+const { COIN_SCALE, MAX_COIN_UNITS, parseCoinQuantity, positionUnits, quantityValue, makePosition } = require('./coin-amounts');
+
+class EconomyError extends Error {}
+const emptyWallet = () => ({
+  balance: 0, attendanceDay: null, attendanceCount: 0,
+  timeoutDay: null, timeoutRewards: 0, shields: 0, receipts: [],
+});
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const natural = (value) => Number.isSafeInteger(value) && value >= 0;
+const isDay = (value) => value === null || (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value));
+
+function validData(data) {
+  return isObject(data) && data.version === 1 && isObject(data.guilds)
+    && (data.stockMarket === undefined || validMarket(data.stockMarket))
+    && Object.values(data.guilds).every((guild) => isObject(guild) && isObject(guild.users)
+      && isObject(guild.prizes)
+      && Object.values(guild.users).every((wallet) => isObject(wallet)
+        && validHoldings(wallet.stocks)
+        && ['balance', 'attendanceCount', 'timeoutRewards', 'shields'].every((key) => natural(wallet[key]))
+        && wallet.timeoutRewards <= RULES.timeoutRewardsPerDay
+        && isDay(wallet.attendanceDay) && isDay(wallet.timeoutDay)
+        && Array.isArray(wallet.receipts) && wallet.receipts.length <= 100
+        && wallet.receipts.every((receipt) => isObject(receipt) && typeof receipt.id === 'string'
+          && typeof receipt.type === 'string' && Number.isSafeInteger(receipt.delta)
+          && natural(receipt.balance) && typeof receipt.at === 'string'))
+      && Object.entries(guild.prizes).every(([id, prize]) => isObject(prize) && prize.id === id
+        && typeof prize.userId === 'string' && ['steam', 'meal', 'timeout', 'random-timeout'].includes(prize.type)
+        && ['pending', 'fulfilled', 'refunded', 'expired'].includes(prize.status)
+        && typeof prize.createdAt === 'string' && Number.isFinite(Date.parse(prize.createdAt))
+        && natural(prize.quantity ?? 1) && (prize.quantity ?? 1) > 0
+        && (prize.type !== 'random-timeout' || (typeof prize.targetId === 'string' && prize.targetId !== prize.userId))
+        && (!['timeout', 'random-timeout'].includes(prize.type) || (natural(prize.endsAt) && natural(prize.cost)
+          && prize.cost === RULES.drawCost * (prize.quantity ?? 1)))));
+}
+
+class EconomyStore {
+  constructor(filePath) {
+    this.filePath = filePath;
+    this.data = { version: 1, guilds: {} };
+    try { this.data = JSON.parse(fs.readFileSync(filePath, 'utf8')); } catch (error) {
+      if (error.code === 'ENOENT') return;
+      throw new Error(`Failed to load economy from ${filePath}; the file has not been overwritten.`, { cause: error });
+    }
+    if (!validData(this.data)) throw new Error(`Invalid economy in ${filePath}; the file has not been overwritten.`);
+  }
+
+  save(next) {
+    if (!validData(next)) throw new Error('Invalid economy transaction.');
+    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
+    const temporaryPath = `${this.filePath}.tmp`;
+    try {
+      fs.writeFileSync(temporaryPath, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
+      fs.renameSync(temporaryPath, this.filePath);
+    } catch (error) {
+      try { fs.unlinkSync(temporaryPath); } catch { /* Preserve the original error. */ }
+      throw error;
+    }
+    this.data = next;
+  }
+
+  getWallet(guildId, userId) {
+    return structuredClone(this.data.guilds[guildId]?.users[userId] ?? emptyWallet());
+  }
+
+  getGuildRanking(guildId) {
+    const entries = Object.entries(this.data.guilds[guildId]?.users ?? {})
+      .map(([userId, wallet]) => ({ userId, balance: wallet.balance }))
+      .sort((a, b) => b.balance - a.balance || a.userId.localeCompare(b.userId));
+    let rank = 0;
+    let previousBalance;
+    let total = 0n;
+    for (const entry of entries) {
+      if (entry.balance !== previousBalance) rank += 1;
+      entry.rank = rank;
+      previousBalance = entry.balance;
+      // Individual balances are safe integers; the server total can exceed that limit.
+      total += BigInt(entry.balance);
+    }
+    return { total, entries };
+  }
+
+  refreshStockMarket(now = new Date(), randomInteger = randomInt) {
+    // Most queries need neither a clone nor a disk write.
+    if (this.data.stockMarket && now.getTime() < this.data.stockMarket.updatedAt + STOCK_RULES.intervalMs) return false;
+    const next = structuredClone(this.data);
+    if (!advanceMarket(next, now, randomInteger)) return false;
+    this.save(next);
+    return true;
+  }
+
+  getStockQuote(stockId, period = '24h', now = new Date()) {
+    if (!findStock(stockId)) throw new EconomyError('종목을 목록에서 선택해 주세요.');
+    try { return marketQuote(this.data.stockMarket, stockId, period, now); } catch (error) {
+      if (error instanceof RangeError) throw new EconomyError('그래프 기간은 1시간, 24시간, 7일 중에서 선택해 주세요.');
+      throw error;
+    }
+  }
+
+  getStockPortfolio(guildId, userId) {
+    const wallet = this.getWallet(guildId, userId);
+    const prices = this.data.stockMarket.history.at(-1).prices;
+    const positions = STOCKS.map((stock, index) => {
+      const position = wallet.stocks?.[stock.id] ?? { quantity: 0, cost: 0 };
+      const units = positionUnits(position);
+      // This is the actual integer payout if the position is sold now.
+      const value = BigInt(prices[index]) * units / COIN_SCALE;
+      return { stock, cost: position.cost, quantity: quantityValue(units), quantityUnits: units,
+        averagePriceHundredths: units ? (BigInt(position.cost) * COIN_SCALE * 100n + units / 2n) / units : 0n,
+        price: prices[index], value, profit: value - BigInt(position.cost) };
+    }).filter((position) => position.quantityUnits > 0n);
+    const value = positions.reduce((sum, position) => sum + position.value, 0n);
+    const cost = positions.reduce((sum, position) => sum + BigInt(position.cost), 0n);
+    return { balance: wallet.balance, positions, value, cost, profit: value - cost,
+      totalAssets: value + BigInt(wallet.balance) };
+  }
+
+  tradeStock(guildId, userId, side, stockId, quantity, id, now = new Date(), randomInteger = randomInt) {
+    if (!['buy', 'sell'].includes(side) || !findStock(stockId)) throw new EconomyError('매매할 종목과 매수·매도를 확인해 주세요.');
+    let units;
+    try { units = parseCoinQuantity(quantity); } catch {
+      throw new EconomyError('수량은 0.01개 이상, 소수점 둘째 자리까지 입력해 주세요. 예: 0.5, 1.25');
+    }
+    return this.transact(guildId, userId, `stock-${side}`, id, now, (wallet, guild, next) => {
+      advanceMarket(next, now, randomInteger);
+      const price = next.stockMarket.history.at(-1).prices[STOCKS.findIndex((stock) => stock.id === stockId)];
+      const grossHundredths = BigInt(price) * units;
+      const amountBig = side === 'buy' ? (grossHundredths + COIN_SCALE - 1n) / COIN_SCALE : grossHundredths / COIN_SCALE;
+      if (amountBig > BigInt(Number.MAX_SAFE_INTEGER)) throw new EconomyError('거래 금액이 저장 가능한 범위를 벗어납니다. 수량을 줄여 주세요.');
+      if (amountBig < 1n) throw new EconomyError('매도 정산 금액이 1P 미만입니다. 수량을 늘려 주세요. 코인은 차감하지 않았습니다.');
+      const amount = Number(amountBig);
+      wallet.stocks ??= {};
+      const position = wallet.stocks[stockId] ?? { quantity: 0, cost: 0 };
+      const heldUnits = positionUnits(position);
+      let costBasis = amount;
+      let profit = 0;
+      if (side === 'buy') {
+        if (wallet.balance < amount) throw new EconomyError(`매수할 포인트가 부족합니다. ${amount.toLocaleString('ko-KR')}P가 필요합니다.`);
+        if (heldUnits + units > MAX_COIN_UNITS || amount > Number.MAX_SAFE_INTEGER - position.cost) {
+          throw new EconomyError('보유 수량 또는 매수 원금이 저장 가능한 범위를 벗어납니다.');
+        }
+        wallet.balance -= amount;
+        wallet.stocks[stockId] = makePosition(heldUnits + units, position.cost + amount);
+      } else {
+        if (heldUnits < units) throw new EconomyError('매도할 코인이 부족합니다. /내코인에서 보유 수량을 확인해 주세요.');
+        if (amount > Number.MAX_SAFE_INTEGER - wallet.balance) throw new EconomyError('매도 후 포인트가 저장 가능한 범위를 벗어납니다. 수량을 줄여 주세요.');
+        // Allocate integer cost proportionally; a final sale clears every remaining point of cost.
+        costBasis = Number(BigInt(position.cost) * units / heldUnits);
+        profit = amount - costBasis;
+        wallet.balance += amount;
+        if (heldUnits === units) delete wallet.stocks[stockId];
+        else wallet.stocks[stockId] = makePosition(heldUnits - units, position.cost - costBasis);
+      }
+      const remaining = positionUnits(wallet.stocks[stockId]);
+      return { stockId, quantity: quantityValue(units), quantityUnits: units.toString(), price, amount, costBasis, profit,
+        grossHundredths: grossHundredths.toString(), holdingQuantity: quantityValue(remaining), holdingUnits: remaining.toString(),
+        priceAt: next.stockMarket.updatedAt };
+    });
+  }
+
+  transact(guildId, userId, type, id, now, action) {
+    const next = structuredClone(this.data);
+    const guild = next.guilds[guildId] ??= { users: {}, prizes: {} };
+    const wallet = guild.users[userId] ??= emptyWallet();
+    if (id && wallet.receipts.some((receipt) => receipt.id === id)) {
+      throw new EconomyError('이미 처리한 요청입니다. /포인트로 현재 잔액을 확인해 주세요.');
+    }
+    const before = wallet.balance;
+    const result = action(wallet, guild, next);
+    if (!natural(wallet.balance)) throw new EconomyError('포인트가 저장 가능한 범위를 벗어납니다.');
+    wallet.receipts.push({ id: id ?? randomUUID(), type, delta: wallet.balance - before,
+      balance: wallet.balance, at: now.toISOString(), ...result });
+    wallet.receipts = wallet.receipts.slice(-100);
+    this.save(next);
+    return { ...result, balance: wallet.balance };
+  }
+
+  attend(guildId, userId, id, now = new Date()) {
+    return this.transact(guildId, userId, 'attendance', id, now, (wallet) => {
+      const day = koreaDay(now);
+      if (wallet.attendanceDay === day) throw new EconomyError('오늘은 이미 출석하셨습니다. 한국 시간 자정 이후 다시 출석해 주세요.');
+      wallet.attendanceDay = day;
+      wallet.attendanceCount += 1;
+      wallet.balance += RULES.attendancePoints;
+      return { points: RULES.attendancePoints, attendanceCount: wallet.attendanceCount };
+    });
+  }
+
+  rewardTimeout(guildId, userId, id, now = new Date()) {
+    const wallet = this.getWallet(guildId, userId);
+    const day = koreaDay(now);
+    if (id && wallet.receipts.some((receipt) => receipt.id === id)) return { points: 0, balance: wallet.balance };
+    if (wallet.timeoutDay === day && wallet.timeoutRewards >= RULES.timeoutRewardsPerDay) {
+      return { points: 0, balance: wallet.balance };
+    }
+    return this.transact(guildId, userId, 'timeout-reward', id, now, (account) => {
+      if (account.timeoutDay !== day) { account.timeoutDay = day; account.timeoutRewards = 0; }
+      account.timeoutRewards += 1;
+      account.balance += RULES.timeoutPoints;
+      return { points: RULES.timeoutPoints };
+    });
+  }
+
+  adjustPoints(guildId, userId, action, amount, actorId, id, now = new Date(), reason = '') {
+    if (!['add', 'remove', 'set'].includes(action)) throw new EconomyError('지원하지 않는 포인트 변경입니다.');
+    if (!natural(amount) || (action !== 'set' && amount === 0)) {
+      throw new EconomyError(action === 'set' ? '설정할 포인트는 0 이상의 정수로 입력해 주세요.'
+        : '추가·차감할 포인트는 1 이상의 정수로 입력해 주세요.');
+    }
+    if (typeof actorId !== 'string' || !actorId) throw new EconomyError('포인트를 변경한 서버장을 확인할 수 없습니다.');
+    if (typeof reason !== 'string' || reason.length > 200) throw new EconomyError('사유는 200자 이내로 입력해 주세요.');
+    return this.transact(guildId, userId, `admin-${action}`, id, now, (wallet) => {
+      const previousBalance = wallet.balance;
+      if (action === 'remove' && previousBalance < amount) throw new EconomyError('대상 유저의 잔액보다 많이 차감할 수 없습니다.');
+      wallet.balance = action === 'set' ? amount : previousBalance + (action === 'add' ? amount : -amount);
+      return { amount, previousBalance, actorId, reason };
+    });
+  }
+
+  transferPoints(guildId, senderId, recipientId, amount, id, now = new Date()) {
+    if (senderId === recipientId) throw new EconomyError('자기 자신에게는 포인트를 전달할 수 없습니다.');
+    if (!natural(amount) || amount === 0) throw new EconomyError('전달할 포인트는 1 이상의 정수로 입력해 주세요.');
+    const transactionId = id ?? randomUUID();
+    return this.transact(guildId, senderId, 'transfer-out', transactionId, now, (sender, guild) => {
+      if (sender.balance < amount) throw new EconomyError('전달할 포인트가 부족합니다.');
+      const recipient = guild.users[recipientId] ??= emptyWallet();
+      if (recipient.receipts.some((receipt) => receipt.id === transactionId)) {
+        throw new EconomyError('이미 처리한 요청입니다. /포인트로 현재 잔액을 확인해 주세요.');
+      }
+      if (!natural(recipient.balance + amount)) throw new EconomyError('받는 유저의 포인트가 저장 가능한 범위를 벗어납니다.');
+      sender.balance -= amount;
+      recipient.balance += amount;
+      recipient.receipts.push({ id: transactionId, type: 'transfer-in', delta: amount,
+        balance: recipient.balance, at: now.toISOString(), amount, counterpartyId: senderId });
+      recipient.receipts = recipient.receipts.slice(-100);
+      // Both wallets and their receipts are committed by the same save in transact.
+      return { amount, counterpartyId: recipientId };
+    });
+  }
+
+  gamble(guildId, userId, amount, choice, outcome, id, now = new Date()) {
+    if (!Number.isSafeInteger(amount) || amount < RULES.minimumBet || amount > RULES.maximumBet) {
+      throw new EconomyError(`베팅은 ${RULES.minimumBet}~${RULES.maximumBet.toLocaleString('ko-KR')}P 사이의 정수로 입력해 주세요.`);
+    }
+    if (![0, 1].includes(choice) || ![0, 1].includes(outcome)) throw new EconomyError('동전은 앞 또는 뒤를 선택해 주세요.');
+    return this.transact(guildId, userId, 'gamble', id, now, (wallet, guild) => {
+      this.assertNoPendingTimeout(guild, userId);
+      if (wallet.balance < amount) throw new EconomyError('베팅할 포인트가 부족합니다. /출석으로 포인트를 받아 주세요.');
+      // Reject for either coin outcome, so overflow cannot discard only wins.
+      if (amount > Number.MAX_SAFE_INTEGER - wallet.balance) {
+        const maximum = Math.min(RULES.maximumBet, Number.MAX_SAFE_INTEGER - wallet.balance);
+        throw new EconomyError(`당첨 후 잔액이 저장 가능한 범위를 벗어납니다. 현재 잔액에서는 최대 ${maximum.toLocaleString('ko-KR')}P까지 베팅할 수 있습니다.`);
+      }
+      const won = choice === outcome;
+      const payout = won ? amount * 2 : 0;
+      wallet.balance += won ? amount : -amount;
+      return { amount, choice, outcome, won, payout };
+    });
+  }
+
+  assertNoPendingTimeout(guild, userId) {
+    if (Object.values(guild.prizes).some((prize) => prize.userId === userId && prize.type === 'timeout' && prize.status === 'pending')) {
+      throw new EconomyError('이전 뽑기의 타임아웃을 처리 중입니다. 서버장에게 /경품 목록 확인을 요청해 주세요.');
+    }
+  }
+
+  draw(guildId, userId, ticket, id, now = new Date(), options = {}) {
+    const prize = drawPrize(ticket);
+    const counts = Object.fromEntries(DRAW_PRIZES.map((entry) => [entry.id, entry.id === prize.id ? 1 : 0]));
+    return this.drawMany(guildId, userId, 1, id, now, { ...options, drawnCounts: counts });
+  }
+
+  drawMany(guildId, userId, count, id, now = new Date(), {
+    ownerId, randomInteger = randomInt, drawnCounts, memberIds = [], timeoutMemberIds = [],
+  } = {}) {
+    if (!Number.isSafeInteger(count) || count < 1 || count > Math.floor(Number.MAX_SAFE_INTEGER / RULES.drawCost)) {
+      throw new EconomyError('연차는 보유 포인트로 가능한 횟수 안에서 1 이상의 정수로 입력해 주세요.');
+    }
+    const cost = count * RULES.drawCost;
+    return this.transact(guildId, userId, 'draw', id, now, (wallet, guild) => {
+      this.assertNoPendingTimeout(guild, userId);
+      if (wallet.balance < cost) {
+        throw new EconomyError(`뽑기 포인트가 부족합니다. ${count.toLocaleString('ko-KR')}연차에는 ${cost.toLocaleString('ko-KR')}P가 필요하며, 현재 최대 ${Math.floor(wallet.balance / RULES.drawCost).toLocaleString('ko-KR')}연차까지 가능합니다.`);
+      }
+      const previousBalance = wallet.balance;
+      const counts = drawnCounts ? { ...drawnCounts } : drawPrizeCounts(count, randomInteger);
+      if (Object.keys(counts).length !== DRAW_PRIZES.length
+        || DRAW_PRIZES.some((prize) => !natural(counts[prize.id]))
+        || Object.values(counts).reduce((sum, value) => sum + BigInt(value), 0n) !== BigInt(count)) {
+        throw new EconomyError('뽑기 결과 수량이 올바르지 않습니다.');
+      }
+      let payout = 0n;
+      const isOwner = userId === ownerId;
+      for (const prize of DRAW_PRIZES) {
+        const points = isOwner && ownerPrizePoints(prize.id)
+          ? ownerPrizePoints(prize.id) : RULES.drawCost * prize.multiplier;
+        payout += BigInt(counts[prize.id]) * BigInt(points);
+      }
+      const balance = BigInt(wallet.balance) - BigInt(cost) + payout;
+      if (balance > BigInt(Number.MAX_SAFE_INTEGER) || !natural(wallet.shields + counts.shield)) {
+        throw new EconomyError('당첨 보상이 저장 가능한 범위를 벗어납니다. 포인트를 전달하거나 연차를 줄여 다시 진행해 주세요.');
+      }
+      wallet.balance = Number(balance);
+      wallet.shields += counts.shield;
+      let events;
+      try { events = applyPointEvents(guild, userId, counts, memberIds, randomInteger); } catch (error) {
+        if (error instanceof RangeError) throw new EconomyError('포인트 이동 후 잔액이 저장 가능한 범위를 벗어납니다.');
+        throw error;
+      }
+      for (const event of events.filter((entry) => entry.targets)) {
+        for (const target of event.targets) {
+          const account = guild.users[target.userId];
+          account.receipts.push({ id: `${id ?? randomUUID()}:${event.id}`, type: `draw-${event.id}`,
+            delta: event.id === 'steal' ? -target.amount : target.amount, balance: target.balance,
+            at: now.toISOString(), amount: target.amount, count: target.hits, counterpartyId: userId });
+          account.receipts = account.receipts.slice(-100);
+        }
+      }
+      const prizeIds = {};
+      for (const type of ['timeout', 'steam', 'meal']) {
+        if ((isOwner && type !== 'meal') || counts[type] === 0) continue;
+        const prizeId = randomUUID();
+        prizeIds[type] = prizeId;
+        guild.prizes[prizeId] = { id: prizeId, type, userId, quantity: counts[type], status: 'pending',
+          createdAt: now.toISOString(), ...(type === 'timeout'
+            ? { endsAt: now.getTime() + RULES.prizeTimeoutMs, cost: counts[type] * RULES.drawCost } : {}) };
+      }
+      const randomTimeouts = [];
+      const eligibleTimeoutIds = [...new Set(timeoutMemberIds)].filter((targetId) => targetId !== userId);
+      for (const [targetId, quantity] of distributeTargets(counts['random-timeout'], eligibleTimeoutIds, randomInteger)) {
+        if (!quantity) continue;
+        const prizeId = randomUUID();
+        guild.prizes[prizeId] = { id: prizeId, type: 'random-timeout', userId, targetId, quantity, status: 'pending',
+          createdAt: now.toISOString(), endsAt: now.getTime() + RULES.randomPrizeTimeoutMs, cost: quantity * RULES.drawCost };
+        randomTimeouts.push({ targetId, quantity, prizeId });
+      }
+      const singlePrize = count === 1 ? DRAW_PRIZES.find((prize) => counts[prize.id]).id : undefined;
+      const ownerReplacement = isOwner && (count > 1 || Boolean(ownerPrizePoints(singlePrize)));
+      return { count, cost, counts, payout: Number(payout), prizeIds, ownerReplacement, previousBalance,
+        net: wallet.balance - previousBalance, events, randomTimeouts,
+        randomTimeoutNoTarget: eligibleTimeoutIds.length ? 0 : counts['random-timeout'],
+        ...(singlePrize ? { prize: singlePrize, prizeId: prizeIds[singlePrize] ?? randomTimeouts[0]?.prizeId ?? null } : {}) };
+    });
+  }
+
+  useShield(guildId, userId, id, now = new Date()) {
+    if (this.getWallet(guildId, userId).shields === 0) return false;
+    this.transact(guildId, userId, 'shield-use', id, now, (wallet) => {
+      wallet.shields -= 1;
+      return {};
+    });
+    return true;
+  }
+
+  getPrizes(guildId, { userId, pendingOnly = false } = {}) {
+    return structuredClone(Object.values(this.data.guilds[guildId]?.prizes ?? {})
+      .filter((prize) => (!userId || prize.userId === userId) && (!pendingOnly || prize.status === 'pending')));
+  }
+
+  settlePrize(guildId, prizeId, status, actorId, now = new Date()) {
+    const prize = this.data.guilds[guildId]?.prizes[prizeId];
+    if (!prize) throw new EconomyError('이 서버에서 해당 경품 기록을 찾을 수 없습니다.');
+    if (prize.status !== 'pending') throw new EconomyError('이미 처리된 경품입니다.');
+    if (!['fulfilled', 'refunded', 'expired'].includes(status)
+      || (['steam', 'meal'].includes(prize.type) && status !== 'fulfilled')) throw new EconomyError('지원하지 않는 경품 처리입니다.');
+    return this.transact(guildId, prize.userId, 'prize-settle', `settle:${prizeId}`, now, (wallet, guild) => {
+      if (status === 'refunded') wallet.balance += prize.cost;
+      Object.assign(guild.prizes[prizeId], { status, actorId, settledAt: now.toISOString() });
+      return { prizeId, status };
+    });
+  }
+}
+
+module.exports = { EconomyStore, EconomyError };

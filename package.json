@@ -1,11 +1,13 @@
 {
   "name": "timeout_bot",
   "version": "1.0.0",
-  "description": "10% 확률로 유저를 10분 타임아웃시키는 Discord 봇 (discord.js)",
+  "description": "채팅마다 0.8% 확률로 당첨 후 50:50으로 30초 또는 픽뚫 1분 타임아웃, 로또 1등 확률로 서버 추방을 적용하는 Discord 봇 (discord.js)",
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
-    "dev": "node --watch index.js"
+    "dev": "node --watch index.js",
+    "test": "node --test",
+    "preview:stats": "node scripts/preview-stats.js"
   },
   "keywords": [
     "discord",
@@ -19,6 +21,8 @@
     "node": ">=18"
   },
   "dependencies": {
+    "@napi-rs/canvas": "^1.0.11",
+    "@stdlib/random-base-binomial": "^0.2.2",
     "discord.js": "^14.25.1",
     "dotenv": "^16.0.0"
   }

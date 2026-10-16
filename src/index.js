@@ -1,4 +1,12 @@
 const path = require('node:path');
+const { randomInt } = require('node:crypto');
+const { TimeoutStatsStore } = require('./timeout-stats');
+const { handleStatsInteraction, isLeaderboardButton } = require('./stats-ui');
+const { EconomyStore } = require('./economy-store');
+const { ECONOMY_COMMANDS, createEconomyHandler } = require('./economy-ui');
+const { withMemberLock } = require('./economy-rules');
+const { STOCK_COMMANDS, createStockHandler } = require('./stock-ui');
+const { startMarketTicker } = require('./stock-market');
 const envPath = path.resolve(__dirname, '..', '.env');
 require('dotenv').config({ path: envPath });
 
@@ -11,10 +19,24 @@ const {
   SlashCommandBuilder,
 } = require('discord.js');
 
-const TIMEOUT_MS = 0.5 * 60 * 1000; // 30 second
+const TIMEOUT_MS = 30_000;
+const TIMEOUT_OFF_BANNER_MS = 60_000;
 const TIMEOUT_PROBABILITY = 0.008; // 0.8%
+const TIMEOUT_PROBABILITY_NOTICE = '-# 타임아웃에 걸릴 확률은 0.8%입니다.';
+const TIMEOUT_OUTCOME_NOTICE = '-# 픽업: 30초(50%) / 픽뚫: 1분(50%)';
+const LOTTO_KICK_ODDS = 8_145_060; // Lotto 6/45: 45 choose 6
+const LOTTO_KICK_PROBABILITY_NOTICE = `-# 추방될 확률은 1/${LOTTO_KICK_ODDS.toLocaleString('en-US')} (로또 6/45 1등 확률)입니다.`;
+const OWNER_EXEMPTION_MESSAGES = [
+  '여러분!!! 저도 당첨됐어요!!!\n근데 제가 서버장이네요? 타임아웃은 여러분이, 구경은 제가 하겠습니다 ㅎㅎ',
+  '타임아웃 당첨!\n서버장 전용 출구로 나왔습니다. 여러분은 잠시 반성하고 계세요 ㅎㅎ',
+  '봇이 저한테도 타임아웃을 걸려고 했는데요!!!\n서버장 배지를 보여줬더니 보내주네요. 역시 줄을 잘 서야 합니다 ㅎㅎ',
+  '저도 걸렸습니다!!!\n근데 서버장이라 계속 떠들 수 있네요. 조용히 계신 여러분 몫까지 떠들어 드릴게요 ㅎㅎ',
+  '축하합니다! 제가 타임아웃에 당첨됐습니다!!!\n상품은 여러분께 양보하고 저는 서버장 혜택만 챙기겠습니다 ㅎㅎ',
+];
 const MAX_TIMEOUT_MS = 28 * 24 * 60 * 60 * 1000;
 const COMMAND_NAME = 'to';
+const MY_TIMEOUT_COMMAND_NAME = '내타임아웃';
+const LEADERBOARD_COMMAND_NAME = '타임아웃랭킹';
 const TIMEOUT_COMMAND = new SlashCommandBuilder()
   .setName(COMMAND_NAME)
   .setDescription('지정한 유저를 강제로 타임아웃합니다.')
@@ -28,6 +50,18 @@ const TIMEOUT_COMMAND = new SlashCommandBuilder()
       .setDescription('시간 예시: 10m, 30분, 1h, 2시간')
       .setRequired(true)
   );
+const MY_TIMEOUT_COMMAND = new SlashCommandBuilder()
+  .setName(MY_TIMEOUT_COMMAND_NAME)
+  .setDescription('이 서버에서 본인이 랜덤 타임아웃에 걸린 횟수와 순위를 확인합니다.')
+  .setDefaultMemberPermissions(null);
+const LEADERBOARD_COMMAND = new SlashCommandBuilder()
+  .setName(LEADERBOARD_COMMAND_NAME)
+  .setDescription('이 서버의 전체 랜덤 타임아웃 횟수와 유저별 리더보드를 확인합니다.')
+  .setDefaultMemberPermissions(null)
+  .addIntegerOption((option) => option
+    .setName('페이지')
+    .setDescription('확인할 페이지 (페이지당 10명)')
+    .setMinValue(1));
 
 const token = process.env.DISCORD_TOKEN;
 if (!token) {
@@ -39,6 +73,10 @@ if (!token) {
 const client = new Client({
   intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages],
 });
+const timeoutStats = new TimeoutStatsStore(path.resolve(__dirname, '..', 'data', 'timeout-counts.json'));
+const economyStore = new EconomyStore(path.resolve(__dirname, '..', 'data', 'economy.json'));
+const economy = createEconomyHandler(economyStore);
+const stocks = createStockHandler(economyStore);
 
 function parseTimeoutDuration(input) {
   const normalized = input.trim().toLowerCase();
@@ -66,7 +104,14 @@ function parseTimeoutDuration(input) {
 
 async function registerGuildCommands(guild) {
   try {
-    await guild.commands.set([TIMEOUT_COMMAND.toJSON()]);
+    await guild.commands.set([
+      TIMEOUT_COMMAND.toJSON(),
+      MY_TIMEOUT_COMMAND.toJSON(),
+      LEADERBOARD_COMMAND.toJSON(),
+      ...ECONOMY_COMMANDS.map((command) => command.toJSON()),
+      ...STOCK_COMMANDS.map((command) => command.toJSON()),
+    ]);
+    await economy.recoverTimeoutPrizes(guild);
   } catch (error) {
     // eslint-disable-next-line no-console
     console.error(`Failed to register commands for guild ${guild.id}:`, error);
@@ -89,39 +134,125 @@ async function announceTimeout(channel, user, detailLine) {
   await channel.send(lines.join('\n'));
 }
 
+async function announceOwnerExemption(channel, user, detailLine) {
+  if (!channel?.isTextBased()) return;
+
+  const quip = OWNER_EXEMPTION_MESSAGES[Math.floor(Math.random() * OWNER_EXEMPTION_MESSAGES.length)];
+  const lines = [`${user}`, quip];
+  if (detailLine) lines.push(detailLine);
+
+  await channel.send(lines.join('\n'));
+}
+
+async function announceLottoKick(channel, user, isOwner) {
+  if (!channel?.isTextBased()) return;
+
+  await channel.send([
+    `${user}`,
+    '여러분!!! 로또 추방에 당첨됐어요!!!',
+    isOwner
+      ? '근데 제가 서버장이네요? 추방은 면제받고 이 귀한 운만 자랑하겠습니다 ㅎㅎ'
+      : '814만 분의 1을 뚫었는데 상품이 서버 추방이라니!!!',
+    LOTTO_KICK_PROBABILITY_NOTICE,
+  ].join('\n'));
+}
+
 client.once(Events.ClientReady, (readyClient) => {
   // eslint-disable-next-line no-console
   console.log(`Logged in as ${readyClient.user.tag}`);
+  startMarketTicker(economyStore);
 
   readyClient.guilds.cache.forEach((guild) => {
     void registerGuildCommands(guild);
   });
 });
 
-client.on(Events.MessageCreate, async (message) => {
-  if (!message.guild) return;
-  if (!message.member) return;
-  if (message.author?.bot) return;
+async function processRandomMessage(message) {
+  const member = message.guild.members?.cache?.get(message.author.id) ?? message.member;
+  if (member.isCommunicationDisabled()) return;
 
-  if (message.member.isCommunicationDisabled()) return;
+  const isOwner = message.author.id === message.guild.ownerId;
+  try {
+    if ((isOwner || member.kickable) && randomInt(LOTTO_KICK_ODDS) === 0) {
+      if (!isOwner) {
+        const target = await message.guild.members.fetch({ user: message.author.id, force: true });
+        if (target.isCommunicationDisabled() || !target.kickable) return;
+        await target.kick('Random Lotto 6/45 first-prize odds kick (1/8,145,060) on message');
+      }
+      await announceLottoKick(message.channel, message.author, isOwner);
+      return;
+    }
+  } catch (error) {
+    // eslint-disable-next-line no-console
+    console.error('Failed to process lottery kick:', error);
+    return;
+  }
 
   let canTimeout = true;
   try {
-    canTimeout = message.member.moderatable;
+    canTimeout = member.moderatable;
   } catch {
     canTimeout = true;
   }
-  if (!canTimeout) return;
+  if (!isOwner && !canTimeout) return;
 
   if (Math.random() >= TIMEOUT_PROBABILITY) return;
 
   try {
-    await message.member.timeout(TIMEOUT_MS, 'Random 10% timeout on message');
-    await announceTimeout(message.channel, message.author, '-# 타임아웃에 걸릴 확률을 0.8%입니다.');
+    if (isOwner) {
+      await announceOwnerExemption(message.channel, message.author, TIMEOUT_PROBABILITY_NOTICE);
+      return;
+    }
+
+    // Member edits return a clone, so the cache may still predate a draw's timeout.
+    // Refresh winners inside the member lock before consuming a shield or moderating.
+    const target = await message.guild.members.fetch({ user: message.author.id, force: true });
+    if (target.isCommunicationDisabled() || !target.moderatable) return;
+
+    if (economyStore.useShield(message.guild.id, message.author.id,
+      message.id ? `shield:${message.id}` : undefined)) {
+      if (message.channel?.isTextBased()) {
+        await message.channel.send(`${message.author}\n앵무새의 사면권으로 랜덤 타임아웃을 한 번 막았습니다!`);
+      }
+      return;
+    }
+
+    const isOffBanner = randomInt(2) === 1;
+    const durationMs = isOffBanner ? TIMEOUT_OFF_BANNER_MS : TIMEOUT_MS;
+    await target.timeout(durationMs, `Random 0.8% timeout on message (${isOffBanner ? 'off-banner' : 'featured'})`);
+    try {
+      timeoutStats.recordTimeout(message.guild.id, message.author.id);
+    } catch (error) {
+      // The timeout succeeded even if saving its count failed.
+      // eslint-disable-next-line no-console
+      console.error('Failed to save random timeout count:', error);
+    }
+    let rewardNotice = '';
+    try {
+      const reward = economyStore.rewardTimeout(message.guild.id, message.author.id,
+        message.id ? `timeout:${message.id}` : undefined);
+      rewardNotice = reward.points > 0
+        ? `타임아웃 위로금 ${reward.points}P 지급! 잔액: ${reward.balance.toLocaleString('ko-KR')}P`
+        : '오늘의 타임아웃 위로금은 모두 받았습니다. (하루 최대 3회)';
+    } catch (error) {
+      console.error('Failed to save random timeout points:', error);
+      rewardNotice = '위로금 저장에 실패했습니다. 서버장에게 확인을 요청해 주세요.';
+    }
+    await announceTimeout(message.channel, message.author, [
+      isOffBanner ? '픽뚫이에요!!! 1분 타임아웃 당첨!!!' : '픽업 당첨!!! 30초 타임아웃이에요!!!',
+      rewardNotice,
+      TIMEOUT_PROBABILITY_NOTICE,
+      TIMEOUT_OUTCOME_NOTICE,
+    ].join('\n'));
   } catch (error) {
     // eslint-disable-next-line no-console
     console.error('Failed to timeout member:', error);
   }
+}
+
+client.on(Events.MessageCreate, async (message) => {
+  if (!message.guild || !message.member || message.author?.bot) return;
+  await withMemberLock(message.guild.id, message.author.id, () => processRandomMessage(message));
 });
 
 client.on(Events.GuildCreate, (guild) => {
@@ -129,13 +260,24 @@ client.on(Events.GuildCreate, (guild) => {
 });
 
 client.on(Events.InteractionCreate, async (interaction) => {
+  if (await stocks.handle(interaction)) return;
+  if (await economy.handle(interaction)) return;
+  if (interaction.isButton?.() && isLeaderboardButton(interaction.customId)) {
+    await handleStatsInteraction(interaction, timeoutStats);
+    return;
+  }
   if (!interaction.isChatInputCommand()) return;
-  if (interaction.commandName !== COMMAND_NAME) return;
+  if (![COMMAND_NAME, MY_TIMEOUT_COMMAND_NAME, LEADERBOARD_COMMAND_NAME].includes(interaction.commandName)) return;
   if (!interaction.guild) {
     await interaction.reply({
       content: '이 명령어는 서버에서만 사용할 수 있습니다.',
       flags: MessageFlags.Ephemeral,
     });
+    return;
+  }
+
+  if (interaction.commandName !== COMMAND_NAME) {
+    await handleStatsInteraction(interaction, timeoutStats);
     return;
   }
 
@@ -172,9 +314,19 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
   if (targetMember.id === interaction.guild.ownerId) {
     await interaction.reply({
-      content: '서버장은 타임아웃할 수 없습니다.',
+      content: '서버장 당첨 알림을 보냅니다. 실제 타임아웃은 적용되지 않습니다.',
       flags: MessageFlags.Ephemeral,
     });
+    try {
+      await announceOwnerExemption(interaction.channel, targetUser, '-# 서버장의 /to 명령어로 당첨 처리되었습니다.');
+    } catch (error) {
+      // eslint-disable-next-line no-console
+      console.error('Failed to announce owner exemption:', error);
+      await interaction.followUp({
+        content: '서버장 당첨 알림을 보내지 못했습니다.',
+        flags: MessageFlags.Ephemeral,
+      });
+    }
     return;
   }
 
@@ -192,7 +344,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       content: `${targetUser.tag}에게 ${timeInput} 타임아웃을 적용했습니다.`,
       flags: MessageFlags.Ephemeral,
     });
-    await announceTimeout(interaction.channel, targetUser, '-# 타임아웃에 걸릴 확률을 0.8%입니다.');
+    await announceTimeout(interaction.channel, targetUser, TIMEOUT_PROBABILITY_NOTICE);
   } catch (error) {
     // eslint-disable-next-line no-console
     console.error('Failed to apply manual timeout:', error);
