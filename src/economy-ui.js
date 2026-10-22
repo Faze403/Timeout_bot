@@ -12,15 +12,15 @@ const { parseCoinQuantity, formatHundredths } = require('./coin-amounts');
 const POINT_ADMIN_ACTIONS = { 포인트추가: 'add', 포인트차감: 'remove', 포인트설정: 'set' };
 const pointActionNames = { add: '추가', remove: '차감', set: '설정' };
 const POINT_ADMIN_COMMANDS = Object.entries(POINT_ADMIN_ACTIONS).map(([name, action]) =>
-  new SlashCommandBuilder().setName(name).setDescription(`서버장 전용: 지정한 유저의 포인트를 ${pointActionNames[action]}합니다.`)
-    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+  new SlashCommandBuilder().setName(name).setDescription(`지정한 유저의 포인트를 ${pointActionNames[action]}합니다. 서버 이용자 누구나 사용할 수 있습니다.`)
+    .setDefaultMemberPermissions(null)
     .addUserOption((option) => option.setName('유저').setDescription('포인트를 변경할 서버 유저').setRequired(true))
     .addIntegerOption((option) => option.setName('금액').setDescription(action === 'set' ? '변경 후 최종 잔액 (0 이상)' : '추가·차감할 금액 (1 이상)')
       .setMinValue(action === 'set' ? 0 : 1).setMaxValue(Number.MAX_SAFE_INTEGER).setRequired(true))
     .addStringOption((option) => option.setName('사유').setDescription('거래 내역에 남길 변경 사유 (선택)').setMaxLength(200)));
 
 const ECONOMY_COMMANDS = [
-  new SlashCommandBuilder().setName('출석').setDescription('하루 한 번 출석하고 100P를 받습니다. (한국 시간 기준)'),
+  new SlashCommandBuilder().setName('출석').setDescription(`하루 한 번 잔액을 최대 ${RULES.attendancePoints.toLocaleString('ko-KR')}P까지 채웁니다. (한국 시간 기준)`),
   new SlashCommandBuilder().setName('포인트').setDescription('내 포인트, 사면권, 최근 거래와 식사·게임권 당첨 기록을 확인합니다.'),
   POINTS_LEADERBOARD_COMMAND,
   ...POINT_ADMIN_COMMANDS,
@@ -28,11 +28,6 @@ const ECONOMY_COMMANDS = [
     .addUserOption((option) => option.setName('유저').setDescription('포인트를 받을 서버 유저').setRequired(true))
     .addIntegerOption((option) => option.setName('금액').setDescription('전달할 포인트 (1 이상)')
       .setMinValue(1).setMaxValue(Number.MAX_SAFE_INTEGER).setRequired(true)),
-  new SlashCommandBuilder().setName('도박').setDescription('동전 앞·뒤 맞히기: 50% 확률로 베팅액의 2배를 받습니다.')
-    .addIntegerOption((option) => option.setName('금액').setDescription('베팅할 포인트')
-      .setMinValue(RULES.minimumBet).setMaxValue(RULES.maximumBet).setRequired(true))
-    .addStringOption((option) => option.setName('선택').setDescription('앞 또는 뒤를 선택하세요.')
-      .addChoices({ name: '앞', value: 'heads' }, { name: '뒤', value: 'tails' }).setRequired(true)),
   new SlashCommandBuilder().setName('뽑기').setDescription('1회 100P. 보유 포인트로 가능한 만큼 연차를 입력하고 확률 확인 후 진행합니다.')
     .addIntegerOption((option) => option.setName('연차').setDescription('뽑을 횟수 (예: 10, 90). 생략하면 1회, 보유 포인트만큼 가능')
       .setMinValue(1).setMaxValue(Math.floor(Number.MAX_SAFE_INTEGER / RULES.drawCost))),
@@ -50,16 +45,16 @@ const ECONOMY_COMMANDS = [
 ];
 for (const command of ECONOMY_COMMANDS) {
   command.setDMPermission(false);
-  if (command.name !== '경품' && !Object.hasOwn(POINT_ADMIN_ACTIONS, command.name)) command.setDefaultMemberPermissions(null);
+  if (command.name !== '경품') command.setDefaultMemberPermissions(null);
 }
 const commandNames = new Set(ECONOMY_COMMANDS.map((command) => command.name));
 const isEconomyButton = (id) => /^economy:(draw|cancel):[\w-]+$/.test(id ?? '');
 const number = (value) => value.toLocaleString('ko-KR');
 const transactionNames = { attendance: '출석', 'timeout-reward': '타임아웃 위로금',
   gamble: '도박', draw: '뽑기', 'shield-use': '사면권 사용', 'prize-settle': '경품 처리',
-  'admin-add': '서버장 포인트 추가', 'admin-remove': '서버장 포인트 차감', 'admin-set': '서버장 포인트 설정',
+  'admin-add': '포인트 추가', 'admin-remove': '포인트 차감', 'admin-set': '포인트 설정',
   'transfer-out': '포인트 전달', 'transfer-in': '포인트 받음',
-  'stock-buy': '코인 매수', 'stock-sell': '코인 매도',
+  'stock-buy': '코인 매수', 'stock-sell': '코인 매도', 'stock-burn': '상폐 코인 소각',
   'draw-steal': '뽑기로 포인트 뺏김', 'draw-robbed': '뽑기로 포인트 받음' };
 const eventDescriptions = {
   meal: '뽑은 분이 앵무새에게 식사를 사드립니다',
@@ -72,13 +67,18 @@ const prizeName = (prize) => ({ timeout: '24시간 타임아웃', 'random-timeou
   meal: '앵무새와 한끼 식사권', steam: '스팀 1만 원 게임권' })[prize.type];
 function receiptText(receipt) {
   const counterparty = receipt.counterpartyId ? ` · 상대: <@${receipt.counterpartyId}>` : '';
-  const actor = receipt.actorId && receipt.type.startsWith('admin-') ? ` · 서버장: <@${receipt.actorId}>` : '';
+  const actor = receipt.actorId && receipt.type.startsWith('admin-') ? ` · 실행자: <@${receipt.actorId}>` : '';
   // Leave room for five receipts within Discord's 2,000-character message limit.
   const reason = receipt.reason ? `\n  사유: ${escapeMarkdown(receipt.reason.slice(0, 80))}${receipt.reason.length > 80 ? '…' : ''}` : '';
   const count = receipt.type === 'draw' && receipt.count > 1 ? ` ${number(receipt.count)}연차` : '';
   const stock = receipt.type.startsWith('stock-')
-    ? ` · ${require('./stock-market').findStock(receipt.stockId)?.name ?? receipt.stockId} ${formatHundredths(receipt.quantityUnits ?? parseCoinQuantity(receipt.quantity))}개 × ${number(receipt.price)}P` : '';
-  return `• ${transactionNames[receipt.type] ?? '거래'}${count} ${receipt.delta >= 0 ? '+' : ''}${number(receipt.delta)}P → ${number(receipt.balance)}P${stock}${counterparty}${actor}${reason}`;
+    ? ` · ${require('./stock-market').findStock(receipt.stockId)?.name ?? receipt.stockId} ${formatHundredths(receipt.quantityUnits ?? parseCoinQuantity(receipt.quantity))}개`
+      + (receipt.type === 'stock-burn'
+        ? ` 소각 · 잔여 ${formatHundredths(receipt.holdingUnits)}개${receipt.profit < 0 ? ` · 확정 손실 ${number(-receipt.profit)}P` : ''}`
+        : ` × ${number(receipt.price)}P`) : '';
+  const settlementFee = receipt.settlementFeeHundredths && receipt.settlementFeeHundredths !== '0'
+    ? ` · 정산 수수료 ${formatHundredths(receipt.settlementFeeHundredths)}P` : '';
+  return `• ${transactionNames[receipt.type] ?? '거래'}${count} ${receipt.delta >= 0 ? '+' : ''}${number(receipt.delta)}P → ${number(receipt.balance)}P${stock}${settlementFee}${counterparty}${actor}${reason}`;
 }
 const probabilityText = (isOwner = false) => DRAW_PRIZES.map((prize) => {
   const ownerPoints = isOwner ? ownerPrizePoints(prize.id) : 0;
@@ -112,13 +112,8 @@ function createEconomyHandler(store, { randomInteger = randomInt, now = () => ne
     }
   }
 
-  function assertPointOwner(interaction) {
-    if (interaction.user.id !== interaction.guild.ownerId) throw new EconomyError('포인트 추가·차감·설정은 서버장만 사용할 수 있습니다.');
-  }
-
   async function handlePointCommand(interaction) {
     const action = POINT_ADMIN_ACTIONS[interaction.commandName];
-    if (action) assertPointOwner(interaction);
     const target = interaction.options.getUser('유저', true);
     if (target.bot) throw new EconomyError('봇의 포인트는 변경하거나 전달할 수 없습니다.');
     if (!action && target.id === interaction.user.id) throw new EconomyError('자기 자신에게는 포인트를 전달할 수 없습니다.');
@@ -136,7 +131,6 @@ function createEconomyHandler(store, { randomInteger = randomInt, now = () => ne
     if (action) {
       const reason = interaction.options.getString('사유') ?? '';
       await withMemberLock(guildId, target.id, async () => {
-        assertPointOwner(interaction);
         const result = store.adjustPoints(guildId, target.id, action, amount, userId, interaction.id, now(), reason);
         await respond(interaction, `<@${target.id}> 포인트 ${pointActionNames[action]} 완료: **${number(amount)}P**\n잔액: ${number(result.previousBalance)}P → **${number(result.balance)}P**${reason ? `\n사유: ${escapeMarkdown(reason)}` : ''}`);
       });
@@ -293,7 +287,7 @@ function createEconomyHandler(store, { randomInteger = randomInt, now = () => ne
       } catch (error) {
         logger.error(`Failed to apply timeout prize ${prize.id}:`, error);
         detail += '\n뽑기를 돌린 본인에게 24시간 타임아웃 당첨!';
-        privateNotice = `본인 24시간 타임아웃에 당첨됐지만 적용을 완료하지 못했습니다. 모든 연차 결과는 저장됐으며 추가 도박·뽑기는 처리 전까지 제한됩니다.\n서버장은 /경품 처리에서 재시도 또는 타임아웃 당첨분 비용 ${number(prize.cost)}P 환불을 할 수 있습니다.\n번호: \`${prize.id}\``;
+        privateNotice = `본인 24시간 타임아웃에 당첨됐지만 적용을 완료하지 못했습니다. 모든 연차 결과는 저장됐으며 추가 뽑기는 처리 전까지 제한됩니다.\n서버장은 /경품 처리에서 재시도 또는 타임아웃 당첨분 비용 ${number(prize.cost)}P 환불을 할 수 있습니다.\n번호: \`${prize.id}\``;
       }
     }
     if (result.prizeIds.steam) {
@@ -373,7 +367,7 @@ function createEconomyHandler(store, { randomInteger = randomInt, now = () => ne
         } catch (error) {
           logger.error(`Failed to apply timeout prize ${result.prizeId}:`, error);
           detail = '뽑기를 돌린 본인에게 24시간 타임아웃 당첨!';
-          privateNotice = `본인 24시간 타임아웃에 당첨됐지만 적용을 완료하지 못했습니다. 당첨 기록을 보관했으며 추가 도박·뽑기는 처리 전까지 제한됩니다.\n서버장은 /경품 처리에서 재시도 또는 비용 환불을 할 수 있습니다.\n번호: \`${result.prizeId}\``;
+          privateNotice = `본인 24시간 타임아웃에 당첨됐지만 적용을 완료하지 못했습니다. 당첨 기록을 보관했으며 추가 뽑기는 처리 전까지 제한됩니다.\n서버장은 /경품 처리에서 재시도 또는 비용 환불을 할 수 있습니다.\n번호: \`${result.prizeId}\``;
         }
       }
       await publishResult(interaction,
@@ -388,13 +382,18 @@ function createEconomyHandler(store, { randomInteger = randomInt, now = () => ne
       return true;
     }
     const button = interaction.isButton?.() && isEconomyButton(interaction.customId);
-    if (!button && (!interaction.isChatInputCommand?.() || !commandNames.has(interaction.commandName))) return false;
+    const closedGambling = interaction.isChatInputCommand?.() && interaction.commandName === '도박';
+    if (!button && !closedGambling && (!interaction.isChatInputCommand?.() || !commandNames.has(interaction.commandName))) return false;
     try {
       if (!interaction.guild) throw new EconomyError('이 명령어는 서버에서만 사용할 수 있습니다.');
       if (button) { await handleButton(interaction); return true; }
       // Reply visibility cannot be changed by editReply. Start every command
       // privately so validation and unexpected errors never appear in the channel.
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      if (closedGambling) {
+        await respond(interaction, '도박은 폐장되었습니다. 포인트와 뽑기는 계속 이용하실 수 있습니다.');
+        return true;
+      }
       if (interaction.commandName === '경품') { await handlePrizeCommand(interaction); return true; }
       if (Object.hasOwn(POINT_ADMIN_ACTIONS, interaction.commandName) || interaction.commandName === '포인트전달') {
         await handlePointCommand(interaction); return true;
@@ -413,7 +412,7 @@ function createEconomyHandler(store, { randomInteger = randomInt, now = () => ne
         const wallet = store.getWallet(guildId, userId);
         if (interaction.commandName === '출석') {
           const result = store.attend(guildId, userId, interaction.id, now());
-          await publishResult(interaction, `<@${userId}> 출석 완료! **${number(result.points)}P**를 받았습니다.\n누적 출석: ${number(result.attendanceCount)}일 · 잔액: **${number(result.balance)}P**\n한국 시간 자정마다 다시 출석할 수 있습니다.`);
+          await publishResult(interaction, `<@${userId}> 출석 완료! **${number(result.points)}P**를 받아 잔액을 최대치까지 채웠습니다.\n누적 출석: ${number(result.attendanceCount)}일 · 잔액: **${number(result.balance)}P**\n한국 시간 자정마다 다시 출석할 수 있습니다.`);
         } else if (interaction.commandName === '포인트') {
           const claims = store.getPrizes(guildId, { userId }).filter((prize) => prize.type === 'steam');
           const pending = store.getPrizes(guildId, { userId, pendingOnly: true }).filter((prize) => prize.type === 'timeout');
@@ -424,12 +423,6 @@ function createEconomyHandler(store, { randomInteger = randomInt, now = () => ne
           const mealCount = (status) => meals.filter((prize) => prize.status === status)
             .reduce((sum, prize) => sum + BigInt(prize.quantity ?? 1), 0n);
           await respond(interaction, `**내 포인트: ${number(wallet.balance)}P**\n사면권: ${number(wallet.shields)}장 · 누적 출석: ${number(wallet.attendanceCount)}일\n스팀 게임권: 지급 대기 ${number(claimCount('pending'))}건 / 지급 완료 ${number(claimCount('fulfilled'))}건\n식사권(본인이 사드림): 이행 대기 ${number(mealCount('pending'))}건 / 완료 ${number(mealCount('fulfilled'))}건${pending.length ? '\n⏳ 미처리 타임아웃 당첨이 있습니다. 서버장에게 확인을 요청해 주세요.' : ''}\n\n**최근 거래**\n${receipts.join('\n') || '아직 거래가 없습니다.'}`);
-        } else if (interaction.commandName === '도박') {
-          const selection = interaction.options.getString('선택', true);
-          if (!['heads', 'tails'].includes(selection)) throw new EconomyError('앞 또는 뒤를 선택해 주세요.');
-          const result = store.gamble(guildId, userId, interaction.options.getInteger('금액', true),
-            selection === 'heads' ? 0 : 1, randomInteger(2), interaction.id, now());
-          await publishResult(interaction, `<@${userId}> 🪙 **${result.outcome === 0 ? '앞' : '뒤'}! ${result.won ? '도박 성공' : '도박 실패'}**\n베팅: ${number(result.amount)}P · 지급: ${number(result.payout)}P · 순손익: ${result.won ? '+' : '-'}${number(result.amount)}P\n잔액: **${number(result.balance)}P**`);
         } else if (interaction.commandName === '뽑기') {
           const count = interaction.options.getInteger('연차') ?? 1;
           if (!Number.isSafeInteger(count) || count < 1 || count > Math.floor(Number.MAX_SAFE_INTEGER / RULES.drawCost)) {

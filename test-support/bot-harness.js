@@ -8,7 +8,7 @@ const sourcePath = path.resolve(__dirname, '..', 'src', 'index.js');
 const source = fs.readFileSync(sourcePath, 'utf8');
 const sourceRequire = createRequire(sourcePath);
 
-function createHarness({ lottoRoll = 1, timeoutRoll = 1, timeoutOutcomeRoll = 0, kickError, timeoutError, sendError, statsStore, economyStore, economyRoll = 0, now, stockRender } = {}) {
+function createHarness({ lottoRoll = 1, timeoutRoll = 1, timeoutOutcomeRoll = 0, kickError, timeoutError, sendError, statsStore, economyStore, economyRoll = 0, now, stockRender, marketPublisher, env = {} } = {}) {
   const handlers = new Map();
   const calls = { kicks: [], timeouts: [], messages: [], errors: [], draws: [], timeoutDraws: 0, records: [], marketStarts: 0 };
   const store = statsStore ?? {
@@ -25,6 +25,7 @@ function createHarness({ lottoRoll = 1, timeoutRoll = 1, timeoutOutcomeRoll = 0,
     on(event, handler) { handlers.set(event, handler); }
     once(event, handler) { handlers.set(event, handler); }
     login() { return Promise.resolve(); }
+    destroy() { calls.destroyed = true; }
   }
 
   const mockMath = Object.create(Math);
@@ -40,7 +41,7 @@ function createHarness({ lottoRoll = 1, timeoutRoll = 1, timeoutOutcomeRoll = 0,
       if (moduleName === 'dotenv') return { config() {} };
       if (moduleName === './timeout-stats') return { TimeoutStatsStore: class { constructor() { return store; } } };
       if (moduleName === './economy-store') return {
-        ...sourceRequire(moduleName), EconomyStore: class { constructor() { return walletStore; } },
+        ...sourceRequire(moduleName), EconomyStore: class { constructor(_filePath, options) { calls.economyOptions = options; return walletStore; } },
       };
       if (moduleName === './economy-ui') {
         const ui = sourceRequire(moduleName);
@@ -57,7 +58,13 @@ function createHarness({ lottoRoll = 1, timeoutRoll = 1, timeoutOutcomeRoll = 0,
         }) };
       }
       if (moduleName === './stock-market') return {
-        ...sourceRequire(moduleName), startMarketTicker() { calls.marketStarts += 1; },
+        ...sourceRequire(moduleName), startMarketTicker(_store, options) {
+          calls.marketStarts += 1; calls.marketOptions = options;
+          return () => { calls.marketStopped = true; };
+        },
+      };
+      if (moduleName === './market-publisher' && marketPublisher !== undefined) return {
+        createMarketPublisher() { return marketPublisher; },
       };
       if (moduleName === './stats-ui') {
         const statsUI = sourceRequire(moduleName);
@@ -72,7 +79,8 @@ function createHarness({ lottoRoll = 1, timeoutRoll = 1, timeoutOutcomeRoll = 0,
       }
       return sourceRequire(moduleName);
     },
-    process: { env: { DISCORD_TOKEN: 'test-token' } },
+    process: { env: { DISCORD_TOKEN: 'test-token', ...env },
+      once(event, handler) { handlers.set(event, handler); }, exit(code) { calls.exitCode = code; } },
     console: { log() {}, error(...args) { calls.errors.push(args); } },
     Math: mockMath,
   }, { filename: sourcePath });

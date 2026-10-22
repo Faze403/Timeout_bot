@@ -37,13 +37,17 @@ async function draw(harness, { userId = 'member', count = 1, configure } = {}) {
   return { start, click };
 }
 
-test('new event probabilities replace exactly 25 percentage points of blanks', () => {
+test('displayed probabilities include the rare gate and transfer failed rare candidates to blanks', () => {
   assert.equal(DRAW_PRIZES.reduce((sum, prize) => sum + prize.weight, 0), 800_000);
   assert.equal(DRAW_PRIZES.reduce((sum, prize) => sum + Number(prize.percent.slice(0, -1)), 0), 100);
-  assert.equal(DRAW_PRIZES.find((prize) => prize.id === 'blank').percent, '70%');
+  assert.equal(DRAW_PRIZES.find((prize) => prize.id === 'blank').percent, '70.01012499999999989875%');
   assert.equal(DRAW_PRIZES.find((prize) => prize.id === 'meal').weight, 80);
   for (const prize of DRAW_PRIZES) {
-    assert.ok(Math.abs(prize.weight / RULES.drawRange * 100 - Number(prize.percent.slice(0, -1))) < 1e-12);
+    const rareWeight = DRAW_PRIZES.filter((entry) => entry.rare).reduce((sum, entry) => sum + entry.weight, 0);
+    const probability = prize.rare ? prize.weight / RULES.drawRange / RULES.rarePrizeGate
+      : prize.id === 'blank' ? (prize.weight + rareWeight * (1 - 1 / RULES.rarePrizeGate)) / RULES.drawRange
+        : prize.weight / RULES.drawRange;
+    assert.ok(Math.abs(probability * 100 - Number(prize.percent.slice(0, -1))) < 1e-12);
   }
   assert.equal(percentage(Number.MAX_SAFE_INTEGER, 20), Number(BigInt(Number.MAX_SAFE_INTEGER) / 5n));
 });

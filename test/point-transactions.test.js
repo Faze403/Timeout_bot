@@ -20,9 +20,10 @@ function fixture(t) {
 test('point adjustments create accounts, preserve wallet items and record actor, reason and exact changes across restart', (t) => {
   const { store, filePath } = fixture(t);
   store.attend('guild', 'user', 'attendance', clock);
+  store.adjustPoints('guild', 'user', 'set', 1000, 'owner', 'seed', clock);
   store.draw('guild', 'user', 799_200, 'shield', clock);
-  assert.equal(store.adjustPoints('guild', 'user', 'add', 500, 'owner', 'add', clock, '행사 보상').balance, 500);
-  assert.equal(store.adjustPoints('guild', 'user', 'remove', 100, 'owner', 'remove', clock).balance, 400);
+  assert.equal(store.adjustPoints('guild', 'user', 'add', 500, 'owner', 'add', clock, '행사 보상').balance, 1400);
+  assert.equal(store.adjustPoints('guild', 'user', 'remove', 100, 'owner', 'remove', clock).balance, 1300);
   assert.equal(store.adjustPoints('guild', 'user', 'set', 25, 'owner', 'set', clock).balance, 25);
   assert.equal(store.adjustPoints('guild', 'user', 'set', 0, 'owner', 'zero', clock).balance, 0);
   store.adjustPoints('other-guild', 'user', 'add', 90, 'other-owner', 'other', clock);
@@ -32,10 +33,10 @@ test('point adjustments create accounts, preserve wallet items and record actor,
   assert.equal(wallet.shields, 1);
   assert.equal(wallet.attendanceCount, 1);
   assert.deepEqual(wallet.receipts.slice(-4).map(({ type, delta }) => [type, delta]),
-    [['admin-add', 500], ['admin-remove', -100], ['admin-set', -375], ['admin-set', -25]]);
+    [['admin-add', 500], ['admin-remove', -100], ['admin-set', -1275], ['admin-set', -25]]);
   assert.equal(wallet.receipts.at(-4).actorId, 'owner');
   assert.equal(wallet.receipts.at(-4).reason, '행사 보상');
-  assert.equal(wallet.receipts.at(-2).previousBalance, 400);
+  assert.equal(wallet.receipts.at(-2).previousBalance, 1300);
   assert.equal(store.getWallet('other-guild', 'user').balance, 90);
   assert.ok(store.getGuildRanking('guild').entries.some(({ userId, balance }) => userId === 'new-user' && balance === 0));
 });
@@ -54,7 +55,7 @@ test('invalid, excessive, overflowing and duplicate adjustments leave both memor
   assert.throws(() => store.adjustPoints('guild', 'user', 'add', Number.MAX_SAFE_INTEGER, 'owner', 'overflow', clock), /범위/);
   assert.throws(() => store.adjustPoints('guild', 'user', 'add', 1, 'owner', 'seed', clock), /이미 처리/);
   assert.throws(() => store.adjustPoints('guild', 'user', 'invalid', 1, 'owner', 'invalid', clock), /지원하지/);
-  assert.throws(() => store.adjustPoints('guild', 'user', 'add', 1, '', 'invalid', clock), /서버장/);
+  assert.throws(() => store.adjustPoints('guild', 'user', 'add', 1, '', 'invalid', clock), /실행자/);
   assert.throws(() => store.adjustPoints('guild', 'user', 'add', 1, 'owner', 'invalid', clock, '가'.repeat(201)), /200자/);
   assert.equal(fs.readFileSync(filePath, 'utf8'), before);
   assert.deepEqual(store.data, snapshot);

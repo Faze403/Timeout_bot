@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
-const { MessageFlags, PermissionFlagsBits } = require('discord.js');
+const { MessageFlags } = require('discord.js');
 const { EconomyStore } = require('../src/economy-store');
 const { ECONOMY_COMMANDS } = require('../src/economy-ui');
 const { withMemberLock } = require('../src/economy-rules');
@@ -28,12 +28,12 @@ function assertPrivate(interaction) {
   for (const { payload } of interaction.deliveries) assert.deepEqual(payload.allowedMentions, { parse: [] });
 }
 
-test('point commands register guild-only with required targets and integer limits; everyone can transfer', () => {
+test('all point commands register for everyone, guild-only with required targets and integer limits', () => {
   for (const name of [...adminCommands, '포인트전달']) {
     const command = ECONOMY_COMMANDS.find((item) => item.name === name).toJSON();
     assert.equal(command.dm_permission, false);
-    assert.equal(command.default_member_permissions,
-      name === '포인트전달' ? null : PermissionFlagsBits.Administrator.toString());
+    assert.equal(command.default_member_permissions, null);
+    assert.doesNotMatch(command.description, /서버장 전용/);
     assert.equal(command.options[0].name, '유저');
     assert.equal(command.options[0].required, true);
     assert.equal(command.options[1].name, '금액');
@@ -61,35 +61,43 @@ test('owner can add, remove and set a member balance to zero with private result
   const wallet = harness.createInteraction('포인트');
   await harness.interact(wallet);
   assertPrivate(wallet);
-  assert.match(wallet.replies[0].content, /서버장 포인트 추가/);
-  assert.match(wallet.replies[0].content, /서버장 포인트 차감/);
-  assert.match(wallet.replies[0].content, /서버장 포인트 설정/);
-  assert.match(wallet.replies[0].content, /서버장: <@owner>/);
+  assert.match(wallet.replies[0].content, /포인트 추가/);
+  assert.match(wallet.replies[0].content, /포인트 차감/);
+  assert.match(wallet.replies[0].content, /포인트 설정/);
+  assert.match(wallet.replies[0].content, /실행자: <@owner>/);
   assert.match(wallet.replies[0].content, /행사 정산/);
   assert.equal(new EconomyStore(harness.filePath).getWallet('guild', 'member').balance, 0);
   assert.equal(harness.calls.errors.length, 0);
 });
 
-test('ordinary members and non-owner administrators cannot execute point administration', async (t) => {
+test('ordinary members and administrators can change their own, other members and owner balances', async (t) => {
   const harness = setup(t);
   for (const command of adminCommands) {
     for (const userId of ['member', 'administrator']) {
-      const interaction = harness.createInteraction(command, { userId, amount: 50 });
-      interaction.memberPermissions = { has() { return true; } };
-      interaction.guild.members.fetch = async () => { assert.fail('Reject unauthorized commands before fetching a target.'); };
-      await harness.interact(interaction);
-      assert.match(interaction.replies[0].content, /서버장만/);
-      assertPrivate(interaction);
+      for (const targetUserId of [userId, 'other', 'owner']) {
+        harness.store.adjustPoints('guild', targetUserId, 'set', 100, 'owner', `seed-${command}-${userId}-${targetUserId}`, clock);
+        const interaction = harness.createInteraction(command, { userId, targetUserId, amount: 50 });
+        interaction.memberPermissions = { has() { return userId === 'administrator'; } };
+        await harness.interact(interaction);
+        assert.match(interaction.replies.at(-1).content, /완료/);
+        assertPrivate(interaction);
+        const wallet = new EconomyStore(harness.filePath).getWallet('guild', targetUserId);
+        assert.equal(wallet.balance, command === '포인트추가' ? 150 : 50);
+        assert.equal(wallet.receipts.at(-1).actorId, userId);
+      }
     }
   }
-  assert.equal(fs.existsSync(harness.filePath), false);
+  const history = harness.createInteraction('포인트', { userId: 'owner' });
+  await harness.interact(history);
+  assert.match(history.replies[0].content, /실행자: <@administrator>/);
+  assert.equal(harness.calls.errors.length, 0);
 });
 
-test('point administration rechecks ownership after target fetch and while waiting for a wallet lock', async (t) => {
+test('point changes remain available after ownership changes and still wait for the target wallet lock', async (t) => {
   for (const stage of ['fetch', 'lock']) {
     await t.test(stage, async (subtest) => {
       const harness = setup(subtest);
-      const interaction = harness.createInteraction('포인트추가', { userId: 'owner', amount: 50 });
+      const interaction = harness.createInteraction('포인트추가', { userId: 'member', amount: 50 });
       if (stage === 'fetch') {
         interaction.guild.members.fetch = async () => {
           interaction.guild.ownerId = 'new-owner';
@@ -102,13 +110,14 @@ test('point administration rechecks ownership after target fetch and while waiti
         const holding = withMemberLock('guild', 'member', () => gate);
         const pending = harness.interact(interaction);
         await new Promise(setImmediate);
+        assert.equal(fs.existsSync(harness.filePath), false);
         interaction.guild.ownerId = 'new-owner';
         release();
         await Promise.all([holding, pending]);
       }
-      assert.match(interaction.replies.at(-1).content, /서버장만/);
+      assert.match(interaction.replies.at(-1).content, /완료/);
       assertPrivate(interaction);
-      assert.equal(fs.existsSync(harness.filePath), false);
+      assert.equal(new EconomyStore(harness.filePath).getWallet('guild', 'member').balance, 50);
     });
   }
 });
@@ -132,7 +141,7 @@ test('all point changes reject bots, users outside this guild and DMs without ch
 
 test('members transfer without fees, can receive on a new account and see both sides in private history', async (t) => {
   const harness = setup(t);
-  harness.store.attend('guild', 'member', 'seed', clock);
+  harness.store.adjustPoints('guild', 'member', 'add', 100, 'owner', 'seed', clock);
   const transfer = harness.createInteraction('포인트전달', { targetUserId: 'recipient', amount: 60 });
   await harness.interact(transfer);
   assertPrivate(transfer);
@@ -153,7 +162,7 @@ test('members transfer without fees, can receive on a new account and see both s
 
 test('invalid amounts, overdrafts and self transfers produce private errors without changing the save', async (t) => {
   const harness = setup(t);
-  harness.store.attend('guild', 'member', 'seed', clock);
+  harness.store.adjustPoints('guild', 'member', 'add', 100, 'owner', 'seed', clock);
   const before = fs.readFileSync(harness.filePath, 'utf8');
   for (const [command, options, pattern] of [
     ['포인트추가', { userId: 'owner', amount: 0 }, /정수/],
@@ -174,7 +183,7 @@ test('invalid amounts, overdrafts and self transfers produce private errors with
 
 test('concurrent outgoing transfers cannot overdraw and duplicated interaction IDs are charged only once', async (t) => {
   const harness = setup(t);
-  harness.store.attend('guild', 'member', 'seed', clock);
+  harness.store.adjustPoints('guild', 'member', 'add', 100, 'owner', 'seed', clock);
   const first = harness.createInteraction('포인트전달', { amount: 60, targetUserId: 'recipient' });
   const second = harness.createInteraction('포인트전달', { amount: 60, targetUserId: 'other' });
   await Promise.all([harness.interact(first), harness.interact(second)]);
@@ -191,7 +200,7 @@ test('concurrent outgoing transfers cannot overdraw and duplicated interaction I
 
 test('point updates wait for a draw using the target wallet and then use the current balance', async (t) => {
   const harness = setup(t);
-  harness.store.attend('guild', 'member', 'seed', clock);
+  harness.store.adjustPoints('guild', 'member', 'add', 100, 'owner', 'seed', clock);
   let release;
   const gate = new Promise((resolve) => { release = resolve; });
   const drawing = withMemberLock('guild', 'member', async () => {
@@ -211,7 +220,7 @@ test('point updates wait for a draw using the target wallet and then use the cur
 
 test('failed saves are private and failed reply delivery cannot cause a repeated point transfer', async (t) => {
   const harness = setup(t);
-  harness.store.attend('guild', 'member', 'seed', clock);
+  harness.store.adjustPoints('guild', 'member', 'add', 100, 'owner', 'seed', clock);
   const first = harness.createInteraction('포인트전달', { amount: 25, targetUserId: 'recipient' });
   first.editReply = async () => { throw new Error('Discord unavailable'); };
   await harness.interact(first);

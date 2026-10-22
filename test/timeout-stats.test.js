@@ -151,17 +151,17 @@ test('both statistics commands register for everyone alongside the owner command
   let commands;
   const guild = { id: 'guild', commands: { async set(payload) { commands = payload; } } };
   harness.handlers.get(discord.Events.ClientReady)({ user: { tag: 'bot' }, guilds: { cache: new Map([['guild', guild]]) } });
-  assert.equal(commands.length, 18);
+  assert.equal(commands.length, 13);
   assert.deepEqual(Array.from(commands, (command) => command.name),
     ['to', '내타임아웃', '타임아웃랭킹', '출석', '포인트', '포인트랭킹',
-      '포인트추가', '포인트차감', '포인트설정', '포인트전달', '도박', '뽑기', '뽑기확률', '경품', '코인시세', '매수', '매도', '내코인']);
-  assert.equal(harness.calls.marketStarts, 1);
+      '포인트추가', '포인트차감', '포인트설정', '포인트전달', '뽑기', '뽑기확률', '경품']);
+  assert.equal(harness.calls.marketStarts, 0);
   assert.equal(commands[0].default_member_permissions, discord.PermissionFlagsBits.Administrator.toString());
   assert.equal(commands[1].default_member_permissions, null);
   assert.equal(commands[2].default_member_permissions, null);
   commands = null;
   await harness.handlers.get(discord.Events.GuildCreate)(guild);
-  assert.equal(commands.length, 18);
+  assert.equal(commands.length, 13);
 });
 
 test('an ordinary member can publicly query their own count and rank', async (t) => {

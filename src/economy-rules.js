@@ -1,7 +1,7 @@
 const { randomInt } = require('node:crypto');
 
 const RULES = Object.freeze({
-  attendancePoints: 100,
+  attendancePoints: Number.MAX_SAFE_INTEGER,
   timeoutPoints: 20,
   timeoutRewardsPerDay: 3,
   minimumBet: 10,
@@ -9,6 +9,7 @@ const RULES = Object.freeze({
   maximumBet: Math.floor(Number.MAX_SAFE_INTEGER / 2),
   drawCost: 100,
   drawRange: 800_000,
+  rarePrizeGate: 100_000_000_000_000,
   ownerTimeoutPoints: 200,
   ownerSteamPoints: 10_000,
   prizeTimeoutMs: 24 * 60 * 60 * 1000,
@@ -16,14 +17,15 @@ const RULES = Object.freeze({
   confirmationMs: 2 * 60 * 1000,
 });
 
-// One integer ticket is exactly 1/800,000 = 0.000125%.
+// Meal/Steam candidates need an independent 1-in-100-trillion success.
+// Failed candidates become blanks; all other prize probabilities stay unchanged.
 const DRAW_PRIZES = Object.freeze([
-  { id: 'blank', name: '꽝', weight: 560_000, percent: '70%', multiplier: 0 },
+  { id: 'blank', name: '꽝', weight: 560_000, percent: '70.01012499999999989875%', multiplier: 0 },
   { id: 'loss10', name: '앵무새의 간식세', weight: 64_000, percent: '8%', multiplier: 0, lossPercent: 10 },
   { id: 'loss20', name: '앵무새의 통행세', weight: 48_000, percent: '6%', multiplier: 0, lossPercent: 20 },
   { id: 'loss50', name: '앵무새의 핑거스냅', weight: 24_000, percent: '3%', multiplier: 0, lossPercent: 50 },
   { id: 'loss100', name: '깜짝 폭탄', weight: 8_000, percent: '1%', multiplier: 0, lossPercent: 100 },
-  { id: 'meal', name: '앵무새와 한끼 식사권', weight: 80, percent: '0.01%', multiplier: 0 },
+  { id: 'meal', name: '앵무새와 한끼 식사권', weight: 80, percent: '0.0000000000000001%', rare: true, multiplier: 0 },
   { id: 'steal', name: '포인트 뺏기', weight: 24_000, percent: '3%', multiplier: 0 },
   { id: 'robbed', name: '포인트 강탈', weight: 24_000, percent: '3%', multiplier: 0 },
   { id: 'random-timeout', name: '랜덤 1분 타임아웃', weight: 7_920, percent: '0.99%', multiplier: 0 },
@@ -32,7 +34,7 @@ const DRAW_PRIZES = Object.freeze([
   { id: 'big', name: '대박', weight: 8_000, percent: '1%', multiplier: 5 },
   { id: 'consolation', name: '앵무새의 위로금', weight: 3_200, percent: '0.4%', multiplier: 10 },
   { id: 'shield', name: '앵무새의 사면권', weight: 799, percent: '0.099875%', multiplier: 0 },
-  { id: 'steam', name: '스팀 1만 원 게임권', weight: 1, percent: '0.000125%', multiplier: 0 },
+  { id: 'steam', name: '스팀 1만 원 게임권', weight: 1, percent: '0.00000000000000000125%', rare: true, multiplier: 0 },
 ].map(Object.freeze));
 
 function ownerPrizePoints(prizeId) {
@@ -41,14 +43,21 @@ function ownerPrizePoints(prizeId) {
   return 0;
 }
 
-function drawPrize(ticket = randomInt(RULES.drawRange)) {
+function drawPrize(ticket = randomInt(RULES.drawRange), randomInteger = randomInt) {
   if (!Number.isInteger(ticket) || ticket < 0 || ticket >= RULES.drawRange) {
     throw new RangeError('Invalid draw ticket.');
   }
   let boundary = 0;
   for (const prize of DRAW_PRIZES) {
     boundary += prize.weight;
-    if (ticket < boundary) return prize;
+    if (ticket < boundary) {
+      if (!prize.rare) return prize;
+      const gate = randomInteger(RULES.rarePrizeGate);
+      if (!Number.isSafeInteger(gate) || gate < 0 || gate >= RULES.rarePrizeGate) {
+        throw new RangeError('Invalid rare prize random sample.');
+      }
+      return gate === 0 ? prize : DRAW_PRIZES[0];
+    }
   }
   throw new Error('Draw weights do not cover the ticket range.');
 }

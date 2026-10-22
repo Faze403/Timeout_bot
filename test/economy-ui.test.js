@@ -36,42 +36,45 @@ function button(harness, start, { userId = start.user.id, cancel = false } = {})
   return interaction;
 }
 
-test('attendance, balance and gambling are separate registered flows with public results and private balance', async (t) => {
+test('attendance and balance remain available while gambling is closed without changing points', async (t) => {
   const harness = setup(t);
   const attendance = harness.createInteraction('출석');
   await harness.interact(attendance);
-  assert.match(attendance.replies.at(-1).content, /100P/);
+  assert.match(attendance.replies.at(-1).content, /9,007,199,254,740,991P/);
+  assert.match(attendance.replies.at(-1).content, /잔액을 최대치까지/);
+  assert.equal(harness.store.getWallet('guild', 'member').balance, Number.MAX_SAFE_INTEGER);
   assert.equal(attendance.deferrals[0].flags, discord.MessageFlags.Ephemeral);
   assert.equal(attendance.deliveries[0].method, 'editReply');
   assert.equal(attendance.deliveries[0].ephemeral, true);
   assert.equal(attendance.deliveries.at(-1).ephemeral, false);
   assert.equal(attendance.replyDeleted, true);
+  harness.store.adjustPoints('guild', 'member', 'set', 1000, 'owner', 'gamble-seed', clock);
   const gamble = harness.createInteraction('도박', { amount: 50, choice: 'heads' });
   await harness.interact(gamble);
-  assert.match(gamble.replies.at(-1).content, /도박 성공/);
+  assert.match(gamble.replies.at(-1).content, /도박은 폐장/);
   assert.equal(gamble.deliveries[0].method, 'editReply');
-  assert.equal(gamble.deliveries.at(-1).ephemeral, false);
-  assert.equal(harness.store.getWallet('guild', 'member').balance, 150);
+  assert.equal(gamble.deliveries.at(-1).ephemeral, true);
+  assert.equal(harness.store.getWallet('guild', 'member').balance, 1000);
   assert.equal(harness.calls.timeouts.length, 0);
   const balance = harness.createInteraction('포인트');
   await harness.interact(balance);
   assert.equal(balance.deferrals[0].flags, discord.MessageFlags.Ephemeral);
-  assert.match(balance.replies[0].content, /150P/);
+  assert.match(balance.replies[0].content, /1,000P/);
   const probabilities = harness.createInteraction('뽑기확률');
   await harness.interact(probabilities);
   assert.equal(probabilities.deferrals[0].flags, discord.MessageFlags.Ephemeral);
-  assert.match(probabilities.replies[0].content, /70%/);
-  assert.match(probabilities.replies[0].content, /0\.000125%/);
+  assert.match(probabilities.replies[0].content, /70\.01012499999999989875%/);
+  assert.match(probabilities.replies[0].content, /0\.00000000000000000125%/);
   const duplicate = harness.createInteraction('출석');
   await harness.interact(duplicate);
   assert.match(duplicate.replies[0].content, /이미 출석/);
   assert.equal(duplicate.deliveries[0].ephemeral, true);
-  assert.equal(harness.store.getWallet('guild', 'member').balance, 150);
+  assert.equal(harness.store.getWallet('guild', 'member').balance, 1000);
 });
 
 test('drawing needs explicit confirmation, cancellation does not debit, and button theft does not consume it', async (t) => {
   const harness = setup(t);
-  harness.store.attend('guild', 'member', 'seed', clock);
+  harness.store.adjustPoints('guild', 'member', 'add', 100, 'owner', 'seed', clock);
   const start = await startDraw(harness);
   assert.match(start.replies[0].content, /본인에게 24시간/);
   assert.equal(harness.store.getWallet('guild', 'member').balance, 100);
@@ -86,10 +89,10 @@ test('drawing needs explicit confirmation, cancellation does not debit, and butt
 
 test('validation and unexpected errors are private even for otherwise public commands', async (t) => {
   for (const [name, command, options, pattern, change] of [
-    ['insufficient gambling balance', '도박', { amount: 50 }, /포인트가 부족/],
+    ['closed gambling with insufficient balance', '도박', { amount: 50 }, /폐장/],
     ['insufficient draw balance', '뽑기', {}, /100P가 필요/],
-    ['invalid bet', '도박', { amount: 0 }, /베팅은/],
-    ['invalid coin choice', '도박', { choice: 'invalid' }, /앞 또는 뒤/],
+    ['closed gambling with invalid bet', '도박', { amount: 0 }, /폐장/],
+    ['closed gambling with invalid choice', '도박', { choice: 'invalid' }, /폐장/],
     ['prize permissions', '경품', {}, /서버장만/],
     ['failed attendance save', '출석', {}, /처리 중 오류/, (harness) => {
       harness.store.attend = () => { throw new Error('Disk full'); };
@@ -111,7 +114,7 @@ test('validation and unexpected errors are private even for otherwise public com
 
 test('balance spent after draw confirmation produces only a private error when the button is clicked', async (t) => {
   const harness = setup(t);
-  harness.store.attend('guild', 'member', 'seed', clock);
+  harness.store.adjustPoints('guild', 'member', 'add', 100, 'owner', 'seed', clock);
   const start = await startDraw(harness);
   harness.store.gamble('guild', 'member', 100, 0, 1, 'spend', clock);
   const click = button(harness, start);
@@ -124,7 +127,7 @@ test('balance spent after draw confirmation produces only a private error when t
 
 test('simultaneous repeated clicks charge once and preserve a saved result after announcement failure', async (t) => {
   const harness = setup(t, { economyRoll: 776_000 });
-  harness.store.attend('guild', 'member', 'seed', clock);
+  harness.store.adjustPoints('guild', 'member', 'add', 100, 'owner', 'seed', clock);
   const start = await startDraw(harness);
   const first = button(harness, start);
   const second = button(harness, start);
@@ -150,7 +153,7 @@ test('expired confirmations, insufficient balance and permission changes do not 
   const empty = harness.createInteraction('뽑기');
   await ui.handle(empty);
   assert.match(empty.replies[0].content, /100P가 필요/);
-  harness.store.attend('guild', 'member', 'seed', clock);
+  harness.store.adjustPoints('guild', 'member', 'add', 100, 'owner', 'seed', clock);
   const start = harness.createInteraction('뽑기');
   await ui.handle(start);
   now = new Date(clock.getTime() + 120_001);
@@ -168,9 +171,9 @@ test('expired confirmations, insufficient balance and permission changes do not 
 
 test('24-hour prize times out the roller, does not give compensation or statistics, and ignores a shield', async (t) => {
   const harness = setup(t, { economyRoll: 760_000 });
-  harness.store.attend('guild', 'member', 'seed', clock);
+  harness.store.adjustPoints('guild', 'member', 'add', 100, 'owner', 'seed', clock);
   harness.store.draw('guild', 'member', 799_200, 'shield', clock);
-  harness.store.attend('guild', 'member', 'next-day', new Date(clock.getTime() + 86_400_000));
+  harness.store.adjustPoints('guild', 'member', 'add', 100, 'owner', 'next-day', new Date(clock.getTime() + 86_400_000));
   const start = await startDraw(harness);
   const click = button(harness, start);
   await harness.interact(click);
@@ -223,10 +226,10 @@ test('messages queued during a draw preserve its timeout even when the Discord m
         return { ...memberData, communication_disabled_until: serverDeadline };
       };
       client.rest.delete = async () => { kicks += 1; };
-      harness.store.attend(guild.id, userId, 'seed', now);
+      harness.store.adjustPoints(guild.id, userId, 'add', 100, 'owner', 'seed', now);
       if (shield) {
         harness.store.draw(guild.id, userId, 799_200, 'shield', now);
-        harness.store.attend(guild.id, userId, 'next-day', new Date(now.getTime() + 86_400_000));
+        harness.store.adjustPoints(guild.id, userId, 'add', 100, 'owner', 'next-day', new Date(now.getTime() + 86_400_000));
       }
       const start = harness.createInteraction('뽑기', { userId });
       start.guild = guild;
@@ -259,7 +262,7 @@ test('messages queued during a draw preserve its timeout even when the Discord m
 
 test('failed timeout stays durable and blocks further games until the owner retries or refunds', async (t) => {
   const harness = setup(t, { economyRoll: 760_000, timeoutError: new Error('Missing Permissions') });
-  harness.store.attend('guild', 'member', 'seed', clock);
+  harness.store.adjustPoints('guild', 'member', 'add', 100, 'owner', 'seed', clock);
   const start = await startDraw(harness);
   const click = button(harness, start);
   await harness.interact(click);
@@ -282,7 +285,7 @@ test('failed timeout stays durable and blocks further games until the owner retr
 
 test('timeout recovery uses original deadline and does not shorten or extend an existing timeout', async (t) => {
   const harness = setup(t);
-  harness.store.attend('guild', 'member', 'seed', clock);
+  harness.store.adjustPoints('guild', 'member', 'add', 100, 'owner', 'seed', clock);
   const draw = harness.store.draw('guild', 'member', 760_000, 'draw', clock);
   const restarted = new EconomyStore(harness.filePath);
   const ui = createEconomyHandler(restarted, { now: () => clock });
@@ -294,7 +297,7 @@ test('timeout recovery uses original deadline and does not shorten or extend an 
   assert.equal(restarted.getPrizes('guild')[0].id, draw.prizeId);
   await ui.recoverTimeoutPrizes(guild);
   const other = setup(t);
-  other.store.attend('guild', 'member', 'seed', clock);
+  other.store.adjustPoints('guild', 'member', 'add', 100, 'owner', 'seed', clock);
   other.store.draw('guild', 'member', 760_000, 'draw', clock);
   let unexpected = false;
   await createEconomyHandler(other.store, { now: () => clock }).recoverTimeoutPrizes({ id: 'guild', members: { async fetch() {
@@ -307,11 +310,11 @@ test('timeout recovery uses original deadline and does not shorten or extend an 
 
 test('Steam ticket is saved, publicly announces 앵탱이, and can only be fulfilled by this guild owner', async (t) => {
   const harness = setup(t, { economyRoll: 799_999 });
-  harness.store.attend('guild', 'member', 'seed', clock);
+  harness.store.adjustPoints('guild', 'member', 'add', 100, 'owner', 'seed', clock);
   const start = await startDraw(harness);
   const click = button(harness, start);
   await harness.interact(click);
-  assert.match(click.replies.at(-1).content, /0\.000125%/);
+  assert.match(click.replies.at(-1).content, /0\.00000000000000000125%/);
   assert.match(click.replies.at(-1).content, /앵탱이님/);
   const prize = new EconomyStore(harness.filePath).getPrizes('guild')[0];
   const unauthorized = harness.createInteraction('경품', { subcommand: '처리', prizeId: prize.id, prizeAction: 'fulfilled' });
@@ -336,7 +339,7 @@ test('only successful random timeouts give points, and a shield intercepts rando
   await failed.handle(failed.createMessage());
   assert.equal(failed.store.getWallet('guild', 'member').balance, 0);
   const shielded = setup(t, { timeoutRoll: 0 });
-  shielded.store.attend('guild', 'member', 'seed', clock);
+  shielded.store.adjustPoints('guild', 'member', 'add', 100, 'owner', 'seed', clock);
   shielded.store.draw('guild', 'member', 799_200, 'draw', clock);
   await shielded.handle(shielded.createMessage());
   assert.equal(shielded.calls.timeouts.length, 0);
@@ -352,7 +355,7 @@ test('guild-only economy commands reject DMs, and non-owner administrators remai
   await harness.interact(dm);
   assert.match(dm.replies[0].content, /서버에서만/);
   const administrator = harness.createInteraction('뽑기');
-  harness.store.attend('guild', 'member', 'seed', clock);
+  harness.store.adjustPoints('guild', 'member', 'add', 100, 'owner', 'seed', clock);
   administrator.guild.members.fetch = async () => ({ id: 'member', moderatable: false });
   await harness.interact(administrator);
   assert.match(administrator.replies[0].content, /타임아웃할 수/);
@@ -362,12 +365,12 @@ test('guild-only economy commands reject DMs, and non-owner administrators remai
 
 test('owner probability tables are private and describe point replacements', async (t) => {
   const harness = setup(t);
-  harness.store.attend('guild', 'owner', 'seed', clock);
+  harness.store.adjustPoints('guild', 'owner', 'add', 100, 'owner', 'seed', clock);
   const table = harness.createInteraction('뽑기확률', { userId: 'owner' });
   await harness.interact(table);
   assert.equal(table.deliveries[0].ephemeral, true);
   assert.match(table.replies[0].content, /2% — 앵무새의 24시간 타임아웃 → 200P 지급/);
-  assert.match(table.replies[0].content, /0\.000125% — 스팀 1만 원 게임권 → 10,000P 지급/);
+  assert.match(table.replies[0].content, /0\.00000000000000000125% — 스팀 1만 원 게임권 → 10,000P 지급/);
   const start = await startDraw(harness, 'owner');
   assert.match(start.replies[0].content, /서버장 전용/);
   assert.doesNotMatch(start.replies[0].content, /본인에게 24시간 타임아웃이 적용/);
@@ -378,7 +381,7 @@ test('owner timeout and Steam draws give points without moderation or real prize
   for (const [name, economyRoll, expectedBalance] of [['timeout', 760_000, 200], ['steam', 799_999, 10_000]]) {
     await t.test(name, async (subtest) => {
       const harness = setup(subtest, { economyRoll });
-      harness.store.attend('guild', 'owner', 'seed', clock);
+      harness.store.adjustPoints('guild', 'owner', 'add', 100, 'owner', 'seed', clock);
       const start = await startDraw(harness, 'owner');
       const click = button(harness, start);
       click.guild.members.fetch = async () => { throw new Error('owner must not require moderation'); };
@@ -398,7 +401,7 @@ test('ownership changes between confirmation and draw require renewed consent wi
   for (const [from, newOwnerId] of [['owner', 'other'], ['member', 'member']]) {
     await t.test(`${from} to ${newOwnerId}`, async (subtest) => {
       const harness = setup(subtest, { economyRoll: 760_000 });
-      harness.store.attend('guild', from, 'seed', clock);
+      harness.store.adjustPoints('guild', from, 'add', 100, 'owner', 'seed', clock);
       const start = await startDraw(harness, from);
       const click = button(harness, start);
       click.guild.ownerId = newOwnerId;

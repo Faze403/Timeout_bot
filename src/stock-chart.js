@@ -28,11 +28,12 @@ async function renderStockChart(quote) {
   write(quote.stock.name, 56, 63, 28, '#F4F5FA', 700);
   write(quote.label, 960, 61, 20, '#B5BDD0', 400, 'right');
   write(quote.stock.description, 36, 92, 17, '#B5BDD0');
-  write(`${number(quote.price)} P`, 36, 148, 48, '#F4F5FA', 700);
+  write(`${number(quote.price)} P${quote.delisted ? ' · 상장폐지' : ''}`, 36, 148, 48, '#F4F5FA', 700);
   const changeColor = quote.change > 0 ? '#FF9894' : quote.change < 0 ? '#89B8FF' : '#B5BDD0';
   const signed = quote.change > 0 ? '+' : '';
-  write(`${signed}${number(quote.change)}P (${signed}${quote.changePercent.toFixed(2)}%)`, 36, 185, 23, changeColor, 700);
-  write('표시 기간의 첫 기록 대비', 960, 185, 17, '#B5BDD0', 400, 'right');
+  const percent = quote.changePercent === null ? '산정 불가 · 기준가 0P' : `${signed}${quote.changePercent.toFixed(2)}%`;
+  write(`${signed}${number(quote.change)}P (${percent})`, 36, 185, 23, changeColor, 700);
+  write(quote.partialRange ? '기간 기록 부족 · 첫 기록 대비' : '표시 기간의 첫 기록 대비', 960, 185, 17, '#B5BDD0', 400, 'right');
   const left = 112;
   const right = 960;
   const top = 220;

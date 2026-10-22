@@ -5,8 +5,8 @@ const { handleStatsInteraction, isLeaderboardButton } = require('./stats-ui');
 const { EconomyStore } = require('./economy-store');
 const { ECONOMY_COMMANDS, createEconomyHandler } = require('./economy-ui');
 const { withMemberLock } = require('./economy-rules');
-const { STOCK_COMMANDS, createStockHandler } = require('./stock-ui');
-const { startMarketTicker } = require('./stock-market');
+const { STOCK_COMMANDS } = require('./stock-ui');
+const { createMarketPublisher } = require('./market-publisher');
 const envPath = path.resolve(__dirname, '..', '.env');
 require('dotenv').config({ path: envPath });
 
@@ -74,9 +74,10 @@ const client = new Client({
   intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages],
 });
 const timeoutStats = new TimeoutStatsStore(path.resolve(__dirname, '..', 'data', 'timeout-counts.json'));
+let marketPublisher;
 const economyStore = new EconomyStore(path.resolve(__dirname, '..', 'data', 'economy.json'));
 const economy = createEconomyHandler(economyStore);
-const stocks = createStockHandler(economyStore);
+const closedMarketCommands = new Set(STOCK_COMMANDS.map((command) => command.name));
 
 function parseTimeoutDuration(input) {
   const normalized = input.trim().toLowerCase();
@@ -109,7 +110,6 @@ async function registerGuildCommands(guild) {
       MY_TIMEOUT_COMMAND.toJSON(),
       LEADERBOARD_COMMAND.toJSON(),
       ...ECONOMY_COMMANDS.map((command) => command.toJSON()),
-      ...STOCK_COMMANDS.map((command) => command.toJSON()),
     ]);
     await economy.recoverTimeoutPrizes(guild);
   } catch (error) {
@@ -160,7 +160,11 @@ async function announceLottoKick(channel, user, isOwner) {
 client.once(Events.ClientReady, (readyClient) => {
   // eslint-disable-next-line no-console
   console.log(`Logged in as ${readyClient.user.tag}`);
-  startMarketTicker(economyStore);
+  marketPublisher = createMarketPublisher(economyStore, {
+    url: process.env.MARKET_PUBLISH_URL, secret: process.env.MARKET_PUBLISH_SECRET,
+  });
+  // Keep the last prices and holdings frozen, and close any configured public site.
+  void marketPublisher?.stop();
 
   readyClient.guilds.cache.forEach((guild) => {
     void registerGuildCommands(guild);
@@ -260,7 +264,19 @@ client.on(Events.GuildCreate, (guild) => {
 });
 
 client.on(Events.InteractionCreate, async (interaction) => {
-  if (await stocks.handle(interaction)) return;
+  // Discord clients can briefly retain removed commands after registration updates.
+  if (interaction.isChatInputCommand?.() && closedMarketCommands.has(interaction.commandName)) {
+    try {
+      await interaction.reply({
+        content: '주식·코인 시장은 폐장되었습니다. 시세 조회와 매수·매도를 종료했습니다. 기존 보유 기록은 보관됩니다. 포인트와 뽑기는 계속 이용하실 수 있습니다.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+    } catch (error) {
+      console.error('Failed to reply to closed market command:', error);
+    }
+    return;
+  }
   if (await economy.handle(interaction)) return;
   if (interaction.isButton?.() && isLeaderboardButton(interaction.customId)) {
     await handleStatsInteraction(interaction, timeoutStats);
@@ -362,6 +378,21 @@ client.on(Events.InteractionCreate, async (interaction) => {
     });
   }
 });
+
+// With web sync configured, a normal Ctrl+C or service stop publishes closure first.
+// Abrupt power loss is handled by the website's heartbeat expiry.
+if (process.env.MARKET_PUBLISH_URL && process.env.MARKET_PUBLISH_SECRET) {
+  let shuttingDown = false;
+  const shutdown = async (signal) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    client.destroy();
+    await marketPublisher?.stop();
+    process.exit(signal === 'SIGINT' ? 130 : 0);
+  };
+  process.once('SIGINT', () => { void shutdown('SIGINT'); });
+  process.once('SIGTERM', () => { void shutdown('SIGTERM'); });
+}
 
 client.login(token).catch((error) => {
   // eslint-disable-next-line no-console

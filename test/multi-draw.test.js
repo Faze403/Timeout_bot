@@ -28,14 +28,13 @@ function button(harness, start, cancel = false, userId = start.user.id) {
   return click;
 }
 
-test('draw command accepts any affordable integer count and gambling advertises the exact doubled-payout limit', () => {
+test('draw command keeps affordable integer counts and gambling is no longer registered', () => {
   const draw = ECONOMY_COMMANDS.find((command) => command.name === '뽑기').toJSON();
   assert.equal(draw.options[0].name, '연차');
   assert.equal(draw.options[0].min_value, 1);
   assert.equal(draw.options[0].max_value, Math.floor(Number.MAX_SAFE_INTEGER / RULES.drawCost));
   assert.ok(!draw.options[0].required);
-  const gamble = ECONOMY_COMMANDS.find((command) => command.name === '도박').toJSON();
-  assert.equal(gamble.options[0].max_value, Math.floor(Number.MAX_SAFE_INTEGER / 2));
+  assert.equal(ECONOMY_COMMANDS.some((command) => command.name === '도박'), false);
 });
 
 test('mixed multi-draw commits all rewards and grouped durable claims together, including draws after timeouts', (t) => {
@@ -44,7 +43,11 @@ test('mixed multi-draw commits all rewards and grouped durable claims together, 
   const tickets = [0, 760_000, 760_001, 776_000, 788_000, 796_000, 799_200, 799_201, 799_999, 799_999];
   let calls = 0;
   const result = store.drawMany('guild', 'member', tickets.length, 'batch', clock, {
-    randomInteger(range) { assert.equal(range, 800_000); return tickets[calls++]; },
+    randomInteger(range) {
+      if (range === RULES.rarePrizeGate) return 0;
+      assert.equal(range, RULES.drawRange);
+      return tickets[calls++];
+    },
   });
   assert.equal(calls, 10);
   assert.equal(result.cost, 1000);
@@ -98,7 +101,7 @@ test('owner multi-draw converts every timeout and Steam reward to points', (t) =
   seed(store, 1000, 'owner');
   let index = 0;
   const result = store.drawMany('guild', 'owner', 10, 'batch', clock, {
-    ownerId: 'owner', randomInteger: () => index++ < 5 ? 760_000 : 799_999,
+    ownerId: 'owner', randomInteger: (range) => range === RULES.rarePrizeGate ? 0 : index++ < 5 ? 760_000 : 799_999,
   });
   assert.equal(result.balance, 51_000);
   assert.equal(result.counts.timeout, 5);

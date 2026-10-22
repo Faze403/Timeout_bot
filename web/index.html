@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#181b24">
+  <meta name="description" content="앵무새의 비상, 햄스터의 챗바퀴, 뭉뭉코인, 멘헤라코인, 잭팟두콩의 포인트 모의 시세를 확인하세요.">
+  <title>코인 시세판 · 대상준 봇</title>
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css?v=20261017-range-drag">
+  <script type="module" src="./app.mjs?v=20261018-delist-range-drag"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">시세로 바로 이동</a>
+  <div class="shell">
+    <header class="site-header">
+      <a class="brand" href="./" aria-label="대상준 봇 코인 시세판 홈"><span class="brand-mark" aria-hidden="true">T.</span><span>대상준 봇</span></a>
+      <a class="help-link" href="#guide">이용 안내 <span aria-hidden="true">↗</span></a>
+    </header>
+
+    <main id="main">
+      <div class="page-heading"><h1>코인 시세판</h1><div class="status-line"><span id="market-status" class="status" role="status">시세 확인 중</span><span id="next-update">잠시만 기다려 주세요.</span></div></div>
+      <div id="notice" class="notice" role="status" hidden></div>
+      <div id="connection-error" class="error" role="alert" hidden></div>
+      <div id="empty-state" class="empty-state" hidden><span class="empty-symbol" aria-hidden="true">◷</span><h2>아직 문을 열지 않았어요.</h2><p>봇이 첫 시세를 보내면 이곳에 세 코인이 나타납니다.<br>첫 개장까지 조금만 기다려 주세요.</p><button class="retry" type="button" data-refresh>다시 확인하기</button></div>
+      <div id="loading" class="loading" aria-label="시세 불러오는 중"><div></div><div></div><div></div></div>
+
+      <div id="market-content" class="market-layout" hidden>
+        <section class="coin-list" aria-labelledby="list-title"><div class="list-heading"><h2 id="list-title">전체 코인</h2><span id="list-period">최근 24시간 대비</span></div><div id="coin-buttons" class="coin-buttons"></div></section>
+        <section class="chart-panel" aria-labelledby="coin-name">
+          <div class="coin-heading"><p id="coin-caption" class="coin-caption"></p><h2 id="coin-name"></h2></div>
+          <div class="quote-header"><div class="price-summary"><div class="price-line"><strong id="coin-price"></strong><span class="quote-unit">P</span><div id="period-change" class="price-change"><span id="period-percent" class="change-badge"></span><span id="period-amount"></span></div></div><time id="updated-at" class="quote-updated"></time></div><button type="button" class="refresh" data-refresh aria-label="시세 새로고침" title="시세 새로고침"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5M20 12a8 8 0 1 0-2.3 5.7"/></svg></button></div>
+          <div class="chart-toolbar"><span id="period-label">최근 24시간</span><div class="periods" role="group" aria-label="그래프 기간"><button type="button" data-period="1h" aria-pressed="false">1시간</button><button type="button" data-period="24h" aria-pressed="true">24시간</button><button type="button" data-period="7d" aria-pressed="false">7일</button></div></div>
+          <p id="change-basis" class="quote-updated"></p>
+          <div class="chart-wrap"><svg id="price-chart" viewBox="0 0 800 280" role="slider" aria-roledescription="가격 그래프" tabindex="0" aria-label="가격 그래프" aria-describedby="chart-instructions" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0"></svg><div id="range-comparison" class="range-comparison" hidden><strong id="range-change"></strong><span id="range-times"></span></div><p id="chart-hint" class="chart-hint" hidden></p></div>
+          <p id="chart-instructions" class="sr-only">그래프를 누른 채 드래그하면 두 지점 사이의 가격 증감과 등락률을 확인할 수 있습니다. 키보드는 방향키로 이동하고 Shift를 누른 채 이동하면 구간을 비교합니다. Home과 End로 처음과 마지막 기록으로 이동하며 Escape로 표시를 닫습니다.</p>
+          <dl class="chart-stats"><div><dt>기간 최저</dt><dd id="period-low"></dd></div><div><dt>기간 최고</dt><dd id="period-high"></dd></div></dl>
+        </section>
+      </div>
+
+      <div class="bottom-line"><p id="sync-info">가격은 봇이 운영하는 동안 5분마다 바뀝니다.</p></div>
+      <section id="guide" class="guide" aria-labelledby="guide-title"><h2 id="guide-title">거래는 디스코드에서.</h2><p>구경은 여기서 편하게, 매매는 서버에서 해 주세요.</p><div class="commands"><p><code>/매수</code><span>종목과 수량을 골라 구매</span></p><p><code>/매도</code><span>보유 코인을 포인트로 판매</span></p><p><code>/내코인</code><span>보유 수량과 손익 확인</span></p></div><details><summary>개장과 휴장은 어떻게 정해지나요?</summary><p>봇이 실행 중일 때 시장이 열립니다. 봇이 종료되거나 생존 신호가 3분 동안 도착하지 않으면 휴장으로 표시합니다. 휴장 중에도 마지막 가격과 그래프는 볼 수 있으며, 다시 개장하면 마지막 가격에서 이어집니다. 웹과 봇 사이의 전송 지연으로 표시 시세와 체결 시세에 차이가 생길 수 있으니, 실제 체결 결과는 디스코드에서 확인해 주세요.</p></details><details><summary>수량과 포인트는 어떻게 계산하나요?</summary><p>코인은 0.01개 단위로 거래합니다. 매수·매도 정산 포인트는 1P 미만을 버립니다. 매수 시 실제 받는 수량도 결제액으로 살 수 있는 0.01개 단위까지 버리고 차액을 수수료로 처리합니다. 예를 들어 103P 코인 0.5개를 요청하면 51P 결제 후 0.49개를 받습니다. 코인 가격이 높으면 수량 단위 차액으로 수수료가 1P보다 커질 수 있으며, 받을 수량이 0.01개 미만인 주문은 처리하지 않습니다. 앵무새·햄스터·뭉뭉은 갱신마다 10~30%, 잭팟두콩은 10~60%, 멘헤라코인은 20~90% 범위로 변동합니다. 앵무새만 상승 확률 보정과 최저가 10P를 유지하며 상폐되지 않습니다. 나머지는 상승·하락 각 50%이며, 반올림 전 계산 가격이 10P 미만이면 0P로 상폐되어 거래가 중단됩니다. 상폐 다음 갱신부터 매번 10% 확률로 100P에 복구되며, 실패하면 잔여 보유량의 10%를 소각합니다. 잔여 수량의 0.01개 미만은 버리고, 남은 수량에 매입 원금을 유지합니다. 복구 성공 시에는 소각하지 않습니다. 가격 상한은 1,000,000P입니다.</p></details></section>
+    </main>
+    <footer>코인 시세판</footer>
+  </div>
+</body>
+</html>

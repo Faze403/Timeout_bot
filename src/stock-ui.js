@@ -12,11 +12,11 @@ const addStockOption = (command, { overview = false } = {}) => command.addString
 const baseCommand = (name, description) => new SlashCommandBuilder().setName(name).setDescription(description)
   .setDefaultMemberPermissions(null).setDMPermission(false);
 const STOCK_COMMANDS = [
-  addStockOption(baseCommand('코인시세', '세 코인의 전체 시세 또는 선택한 코인의 상세 그래프를 확인합니다.'), { overview: true })
+  addStockOption(baseCommand('코인시세', '전체 코인의 전체 시세 또는 선택한 코인의 상세 그래프를 확인합니다.'), { overview: true })
     .addStringOption((option) => option.setName('기간').setDescription('그래프 조회 기간 (기본: 최근 24시간)')
       .addChoices(...Object.entries(PERIODS).map(([value, period]) => ({ name: period.label, value })))),
-  ...[['매수', '0.01개 단위로 코인을 삽니다. 결제 포인트의 1P 미만은 올림합니다.'],
-    ['매도', '0.01개 단위로 코인을 팝니다. 지급 포인트의 1P 미만은 버림합니다.']].map(([name, description]) =>
+  ...[['매수', '결제 포인트는 버림하고 받는 코인은 결제액에 맞춰 0.01개 단위로 계산합니다. 결과는 공개됩니다.'],
+    ['매도', '0.01개 단위로 코인을 팝니다. 지급 포인트의 1P 미만은 버리며 결과는 채널에 공개됩니다.']].map(([name, description]) =>
     addStockOption(baseCommand(name, description)).addStringOption((option) => option.setName('수량')
       .setDescription('0.01개 이상, 소수점 둘째 자리까지. 예: 0.5, 1.25').setRequired(true).setMinLength(1).setMaxLength(19))),
   baseCommand('내코인', '내 보유 코인, 매수 평균가와 현재 평가손익을 비공개로 확인합니다.'),
@@ -24,6 +24,10 @@ const STOCK_COMMANDS = [
 const commandNames = new Set(STOCK_COMMANDS.map((command) => command.name));
 const number = (value) => value.toLocaleString('ko-KR');
 const signed = (value) => `${value > 0 ? '+' : ''}${number(value)}`;
+const changePercent = (quote) => quote.changePercent === null ? '산정 불가 · 기준가 0P'
+  : `${quote.change > 0 ? '+' : ''}${quote.changePercent.toFixed(2)}%`;
+const stockRule = (stock) => stock.stabilized ? '상승 확률 보정 · 최저 10P · 상폐 제외'
+  : '상승·하락 각 50% · 10P 미만 상폐 · 복구 10% · 실패 시 잔여 수량 10% 소각';
 
 function createStockHandler(store, { now = () => new Date(), logger = console,
   render = (quote) => require('./stock-chart').renderStockChart(quote) } = {}) {
@@ -42,13 +46,23 @@ function createStockHandler(store, { now = () => new Date(), logger = console,
           const result = store.tradeStock(guild.id, user.id, interaction.commandName === '매수' ? 'buy' : 'sell',
             stockId, quantity, interaction.id, now());
           completed = `**${interaction.commandName} 완료 · ${findStock(stockId).name}**\n`
+            + `거래자: <@${user.id}>\n`
+            + (result.requestedQuantityUnits !== result.quantityUnits
+              ? `매수 요청: **${number(result.price)}P × ${formatHundredths(result.requestedQuantityUnits)}개 = ${formatHundredths(result.requestedGrossHundredths)}P**\n` : '')
             + `체결: **${number(result.price)}P × ${formatHundredths(result.quantityUnits)}개 = ${formatHundredths(result.grossHundredths)}P**\n`
-            + `정산: **${number(result.amount)}P** (${interaction.commandName === '매수' ? '1P 미만 올림' : '1P 미만 버림'})\n`
+            + `정산: **${number(result.amount)}P** (${interaction.commandName === '매수' ? '요청 금액의 1P 미만 버림' : '1P 미만 버림'})\n`
+            + (result.requestedQuantityUnits !== result.quantityUnits
+              ? `실제 매수: **${formatHundredths(result.quantityUnits)}개** (결제액 기준 · 0.01개 미만 버림)\n` : '')
+            + `정산 수수료: **${formatHundredths(result.settlementFeeHundredths)}P**\n`
             + (interaction.commandName === '매도' ? `실현손익: **${signed(result.profit)}P**\n` : '')
             + `보유: ${formatHundredths(result.holdingUnits)}개 · 남은 포인트: **${number(result.balance)}P**\n`
-            + '수수료 0P · 주문 처리 시점의 현재 가격으로 즉시 체결됩니다.';
+            + `시세 기준: <t:${Math.floor(result.priceAt / 1000)}:T>\n`
+            + '주문 처리 시점의 현재 가격으로 즉시 체결됩니다.';
         });
-        await interaction.editReply({ content: completed, allowedMentions: { parse: [] } });
+        // Resolve the deferred private response before publishing the trade result.
+        await interaction.editReply({ content: `${interaction.commandName} 결과를 채널에 공개합니다.`, allowedMentions: { parse: [] } });
+        await interaction.followUp({ content: completed, flags: 0, allowedMentions: { parse: [] } });
+        try { await interaction.deleteReply(); } catch (error) { logger.error('Failed to remove trade acknowledgement:', error); }
         return true;
       }
       const marketTime = now();
@@ -56,11 +70,11 @@ function createStockHandler(store, { now = () => new Date(), logger = console,
       if (interaction.commandName === '내코인') {
         const portfolio = store.getStockPortfolio(guild.id, user.id);
         const positions = portfolio.positions.map((position) => `**${position.stock.name} · ${formatHundredths(position.quantityUnits)}개**\n`
-          + `평균 매수가 ${formatHundredths(position.averagePriceHundredths)}P · 현재 ${number(position.price)}P\n`
+          + `평균 매수가 ${formatHundredths(position.averagePriceHundredths)}P · 현재 ${number(position.price)}P${position.price === 0 ? ' · 상장폐지 (복구 대기)' : ''}\n`
           + `평가액 ${number(position.value)}P · 평가손익 ${signed(position.profit)}P`);
         await interaction.editReply({ content: `**내 코인 지갑**\n${positions.join('\n\n') || '보유한 코인이 없습니다. /매수로 첫 코인을 담아 보세요.'}\n\n`
           + `포인트 잔액: **${number(portfolio.balance)}P**\n코인 평가액: **${number(portfolio.value)}P** · 평가손익: **${signed(portfolio.profit)}P**\n`
-          + `총자산: **${number(portfolio.totalAssets)}P** (포인트 + 코인)\n평가액은 코인별 매도 정산 금액이며, 1P 미만은 버립니다.`, allowedMentions: { parse: [] } });
+          + `총자산: **${number(portfolio.totalAssets)}P** (포인트 + 코인)\n평가액은 코인별 매도 정산 금액이며, 1P 미만은 버립니다.\n상폐 코인은 거래 중단 · 갱신마다 10% 확률로 100P 복구 · 실패 시 잔여 수량 10% 소각 (0.01개 미만 버림).`, allowedMentions: { parse: [] } });
         return true;
       }
       const stockId = interaction.options.getString('종목');
@@ -69,10 +83,10 @@ function createStockHandler(store, { now = () => new Date(), logger = console,
         const quotes = STOCKS.map((stock) => store.getStockQuote(stock.id, period, marketTime));
         const first = quotes[0];
         const embed = new EmbedBuilder().setTitle(`코인 전체 시세 · ${first.label}`).setColor(0xB6ABFF)
-          .setDescription(`세 코인의 현재 가격을 한눈에 확인하세요.\n가격 기준: <t:${Math.floor(first.updatedAt / 1000)}:T> · 다음 갱신: <t:${Math.floor(first.nextUpdateAt / 1000)}:R>`)
+          .setDescription(`전체 코인의 현재 가격을 한눈에 확인하세요.\n가격 기준: <t:${Math.floor(first.updatedAt / 1000)}:T> · 다음 갱신: <t:${Math.floor(first.nextUpdateAt / 1000)}:R>`)
           .addFields(...quotes.map((quote) => ({ name: quote.stock.name,
-            value: `현재가 **${number(quote.price)}P**\n기간 등락 **${signed(quote.change)}P (${quote.change > 0 ? '+' : ''}${quote.changePercent.toFixed(2)}%)**\n`
-              + `최저 ${number(quote.low)}P · 최고 ${number(quote.high)}P · ${quote.stock.risk}` })))
+            value: `현재가 **${number(quote.price)}P**${quote.delisted ? ' · 상장폐지 (복구 대기)' : ''}\n기간 등락 **${signed(quote.change)}P (${changePercent(quote)})**\n`
+              + `최저 ${number(quote.low)}P · 최고 ${number(quote.high)}P · ${quote.stock.risk}\n${stockRule(quote.stock)}` })))
           .setFooter({ text: '등락은 선택 기간의 첫 기록 대비 · 종목을 선택하면 상세 그래프 · 5분마다 갱신' });
         await interaction.editReply({ content: '전체 코인 시세를 채널에 표시합니다.', allowedMentions: { parse: [] } });
         const data = embed.toJSON();
@@ -85,12 +99,15 @@ function createStockHandler(store, { now = () => new Date(), logger = console,
       }
       const quote = store.getStockQuote(stockId, period, marketTime);
       const description = [quote.stock.description,
-        `현재 가격: **${number(quote.price)}P** · 변동성: ${quote.stock.risk}`,
-        `${quote.label} 첫 기록 대비: **${signed(quote.change)}P (${quote.change > 0 ? '+' : ''}${quote.changePercent.toFixed(2)}%)**`,
+        `현재 가격: **${number(quote.price)}P**${quote.delisted ? ' · 상장폐지 (복구 대기)' : ''} · 변동성: ${quote.stock.risk}`,
+        stockRule(quote.stock),
+        `${quote.label} 첫 기록 대비: **${signed(quote.change)}P (${changePercent(quote)})**`,
         `기간 최저 ${number(quote.low)}P · 최고 ${number(quote.high)}P`,
         `가격 기준: <t:${Math.floor(quote.updatedAt / 1000)}:T> · 다음 갱신: <t:${Math.floor(quote.nextUpdateAt / 1000)}:R>`,
-        quote.points.length <= 1 ? '첫 시세입니다. 다음 갱신부터 그래프가 쌓입니다.' : '기록이 있는 구간만 표시합니다. 봇이 꺼진 동안에는 가격 기록을 만들지 않습니다.',
-        '매수·매도는 별도 명령어로 실행합니다. 포인트 모의 코인 · 수수료 0P.',
+        quote.points.length <= 1 ? '첫 시세입니다. 다음 갱신부터 그래프가 쌓입니다.'
+          : quote.partialRange ? '기간 기록이 부족해 첫 기록부터 등락률을 계산합니다. 봇이 꺼진 동안에는 가격 기록을 만들지 않습니다.'
+            : '기록이 있는 구간만 표시합니다. 봇이 꺼진 동안에는 가격 기록을 만들지 않습니다.',
+        '매수·매도는 별도 명령어로 실행합니다. 포인트 모의 코인 · 정산 차액은 수수료로 처리합니다.',
       ].join('\n');
       const embed = new EmbedBuilder().setTitle(`${quote.stock.name} · ${quote.label}`)
         .setColor(Number.parseInt(quote.stock.color.slice(1), 16)).setDescription(description);
@@ -101,7 +118,7 @@ function createStockHandler(store, { now = () => new Date(), logger = console,
         render: () => render(quote),
         send: (payload) => {
           if (payload.files.length) payload.embeds[0].setDescription(
-            `다음 갱신: <t:${Math.floor(quote.nextUpdateAt / 1000)}:R> · 매수·매도: \`/매수\` \`/매도\` · 내 지갑: \`/내코인\``);
+            `${quote.delisted ? '상장폐지 · 복구 대기\n' : ''}${stockRule(quote.stock)}\n다음 갱신: <t:${Math.floor(quote.nextUpdateAt / 1000)}:R> · 매수·매도: \`/매수\` \`/매도\` · 내 지갑: \`/내코인\``);
           return interaction.followUp({ ...payload, flags: 0 });
         },
       });

@@ -41,8 +41,10 @@ function validData(data) {
 }
 
 class EconomyStore {
-  constructor(filePath) {
+  constructor(filePath, { onMarketUpdate = () => {}, logger = console } = {}) {
     this.filePath = filePath;
+    this.onMarketUpdate = onMarketUpdate;
+    this.logger = logger;
     this.data = { version: 1, guilds: {} };
     try { this.data = JSON.parse(fs.readFileSync(filePath, 'utf8')); } catch (error) {
       if (error.code === 'ENOENT') return;
@@ -62,7 +64,15 @@ class EconomyStore {
       try { fs.unlinkSync(temporaryPath); } catch { /* Preserve the original error. */ }
       throw error;
     }
+    const previousMarket = this.data.stockMarket;
     this.data = next;
+    const market = next.stockMarket;
+    if (market && (market.updatedAt !== previousMarket?.updatedAt
+      || market.history.at(-1).prices.some((price, index) => price !== previousMarket?.history.at(-1).prices[index]))) {
+      // A command or trade may advance prices before the aligned ticker runs.
+      // Notification failure must never roll back an already-persisted transaction.
+      try { this.onMarketUpdate(); } catch (error) { this.logger.error('Failed to notify market update:', error); }
+    }
   }
 
   getWallet(guildId, userId) {
@@ -88,7 +98,8 @@ class EconomyStore {
 
   refreshStockMarket(now = new Date(), randomInteger = randomInt) {
     // Most queries need neither a clone nor a disk write.
-    if (this.data.stockMarket && now.getTime() < this.data.stockMarket.updatedAt + STOCK_RULES.intervalMs) return false;
+    if (this.data.stockMarket && this.data.stockMarket.history.at(-1).prices.length === STOCKS.length
+      && now.getTime() < this.data.stockMarket.updatedAt + STOCK_RULES.intervalMs) return false;
     const next = structuredClone(this.data);
     if (!advanceMarket(next, now, randomInteger)) return false;
     this.save(next);
@@ -127,13 +138,23 @@ class EconomyStore {
     try { units = parseCoinQuantity(quantity); } catch {
       throw new EconomyError('수량은 0.01개 이상, 소수점 둘째 자리까지 입력해 주세요. 예: 0.5, 1.25');
     }
+    // Market time advances independently of order success. Otherwise a rejected
+    // order could reroll a failed recovery (or undo a burn) within the same tick.
+    this.refreshStockMarket(now, randomInteger);
     return this.transact(guildId, userId, `stock-${side}`, id, now, (wallet, guild, next) => {
-      advanceMarket(next, now, randomInteger);
       const price = next.stockMarket.history.at(-1).prices[STOCKS.findIndex((stock) => stock.id === stockId)];
-      const grossHundredths = BigInt(price) * units;
-      const amountBig = side === 'buy' ? (grossHundredths + COIN_SCALE - 1n) / COIN_SCALE : grossHundredths / COIN_SCALE;
+      if (price === 0) throw new EconomyError('상장폐지된 코인은 매수·매도할 수 없습니다. 갱신마다 10% 확률로 100P에 복구되며, 복구 실패 시 잔여 보유량의 10%가 소각됩니다.');
+      const requestedGrossHundredths = BigInt(price) * units;
+      const amountBig = requestedGrossHundredths / COIN_SCALE;
       if (amountBig > BigInt(Number.MAX_SAFE_INTEGER)) throw new EconomyError('거래 금액이 저장 가능한 범위를 벗어납니다. 수량을 줄여 주세요.');
-      if (amountBig < 1n) throw new EconomyError('매도 정산 금액이 1P 미만입니다. 수량을 늘려 주세요. 코인은 차감하지 않았습니다.');
+      if (amountBig < 1n) throw new EconomyError(`${side === 'buy' ? '매수' : '매도'} 정산 금액이 1P 미만입니다. 수량을 늘려 주세요. 주문은 체결되지 않았습니다.`);
+      // A floored payment can purchase only the affordable 0.01-coin units.
+      // Crediting the full requested quantity would make split buys create points.
+      const executedUnits = side === 'buy' ? amountBig * COIN_SCALE / BigInt(price) : units;
+      if (executedUnits < 1n) throw new EconomyError('버림 정산 후 받을 코인이 0.01개 미만입니다. 매수 수량을 늘려 주세요.');
+      const grossHundredths = BigInt(price) * executedUnits;
+      const settlementFeeHundredths = side === 'buy' ? amountBig * COIN_SCALE - grossHundredths
+        : grossHundredths - amountBig * COIN_SCALE;
       const amount = Number(amountBig);
       wallet.stocks ??= {};
       const position = wallet.stocks[stockId] ?? { quantity: 0, cost: 0 };
@@ -142,11 +163,11 @@ class EconomyStore {
       let profit = 0;
       if (side === 'buy') {
         if (wallet.balance < amount) throw new EconomyError(`매수할 포인트가 부족합니다. ${amount.toLocaleString('ko-KR')}P가 필요합니다.`);
-        if (heldUnits + units > MAX_COIN_UNITS || amount > Number.MAX_SAFE_INTEGER - position.cost) {
+        if (heldUnits + executedUnits > MAX_COIN_UNITS || amount > Number.MAX_SAFE_INTEGER - position.cost) {
           throw new EconomyError('보유 수량 또는 매수 원금이 저장 가능한 범위를 벗어납니다.');
         }
         wallet.balance -= amount;
-        wallet.stocks[stockId] = makePosition(heldUnits + units, position.cost + amount);
+        wallet.stocks[stockId] = makePosition(heldUnits + executedUnits, position.cost + amount);
       } else {
         if (heldUnits < units) throw new EconomyError('매도할 코인이 부족합니다. /내코인에서 보유 수량을 확인해 주세요.');
         if (amount > Number.MAX_SAFE_INTEGER - wallet.balance) throw new EconomyError('매도 후 포인트가 저장 가능한 범위를 벗어납니다. 수량을 줄여 주세요.');
@@ -158,7 +179,9 @@ class EconomyStore {
         else wallet.stocks[stockId] = makePosition(heldUnits - units, position.cost - costBasis);
       }
       const remaining = positionUnits(wallet.stocks[stockId]);
-      return { stockId, quantity: quantityValue(units), quantityUnits: units.toString(), price, amount, costBasis, profit,
+      return { stockId, quantity: quantityValue(executedUnits), quantityUnits: executedUnits.toString(), price, amount, costBasis, profit,
+        requestedQuantityUnits: units.toString(), requestedGrossHundredths: requestedGrossHundredths.toString(),
+        settlementFeeHundredths: settlementFeeHundredths.toString(),
         grossHundredths: grossHundredths.toString(), holdingQuantity: quantityValue(remaining), holdingUnits: remaining.toString(),
         priceAt: next.stockMarket.updatedAt };
     });
@@ -187,8 +210,9 @@ class EconomyStore {
       if (wallet.attendanceDay === day) throw new EconomyError('오늘은 이미 출석하셨습니다. 한국 시간 자정 이후 다시 출석해 주세요.');
       wallet.attendanceDay = day;
       wallet.attendanceCount += 1;
-      wallet.balance += RULES.attendancePoints;
-      return { points: RULES.attendancePoints, attendanceCount: wallet.attendanceCount };
+      const points = Math.min(RULES.attendancePoints, Number.MAX_SAFE_INTEGER - wallet.balance);
+      wallet.balance += points;
+      return { points, attendanceCount: wallet.attendanceCount };
     });
   }
 
@@ -213,7 +237,7 @@ class EconomyStore {
       throw new EconomyError(action === 'set' ? '설정할 포인트는 0 이상의 정수로 입력해 주세요.'
         : '추가·차감할 포인트는 1 이상의 정수로 입력해 주세요.');
     }
-    if (typeof actorId !== 'string' || !actorId) throw new EconomyError('포인트를 변경한 서버장을 확인할 수 없습니다.');
+    if (typeof actorId !== 'string' || !actorId) throw new EconomyError('포인트 변경 실행자를 확인할 수 없습니다.');
     if (typeof reason !== 'string' || reason.length > 200) throw new EconomyError('사유는 200자 이내로 입력해 주세요.');
     return this.transact(guildId, userId, `admin-${action}`, id, now, (wallet) => {
       const previousBalance = wallet.balance;
@@ -271,7 +295,7 @@ class EconomyStore {
   }
 
   draw(guildId, userId, ticket, id, now = new Date(), options = {}) {
-    const prize = drawPrize(ticket);
+    const prize = drawPrize(ticket, options.randomInteger);
     const counts = Object.fromEntries(DRAW_PRIZES.map((entry) => [entry.id, entry.id === prize.id ? 1 : 0]));
     return this.drawMany(guildId, userId, 1, id, now, { ...options, drawnCounts: counts });
   }

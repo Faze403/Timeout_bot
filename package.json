@@ -7,7 +7,10 @@
     "start": "node index.js",
     "dev": "node --watch index.js",
     "test": "node --test",
-    "preview:stats": "node scripts/preview-stats.js"
+    "preview:stats": "node scripts/preview-stats.js",
+    "preview:market": "node scripts/preview-market-web.mjs",
+    "restart:bot": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/restart-bot.ps1",
+    "deploy:web": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/deploy-web.ps1"
   },
   "keywords": [
     "discord",
@@ -25,5 +28,8 @@
     "@stdlib/random-base-binomial": "^0.2.2",
     "discord.js": "^14.25.1",
     "dotenv": "^16.0.0"
+  },
+  "devDependencies": {
+    "linkedom": "^0.18.13"
   }
 }
