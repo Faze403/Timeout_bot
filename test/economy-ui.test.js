@@ -116,7 +116,7 @@ test('balance spent after draw confirmation produces only a private error when t
   const harness = setup(t);
   harness.store.adjustPoints('guild', 'member', 'add', 100, 'owner', 'seed', clock);
   const start = await startDraw(harness);
-  harness.store.gamble('guild', 'member', 100, 0, 1, 'spend', clock);
+  harness.store.adjustPoints('guild', 'member', 'remove', 100, 'owner', 'spend', clock);
   const click = button(harness, start);
   await harness.interact(click);
   assert.match(click.replies.at(-1).content, /뽑기 포인트가 부족/);

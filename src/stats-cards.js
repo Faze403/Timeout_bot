@@ -1,5 +1,6 @@
 const path = require('node:path');
 const { createCanvas, loadImage, GlobalFonts } = require('@napi-rs/canvas');
+const { weaponSalePrice } = require('./weapon-rules');
 
 GlobalFonts.registerFromPath(path.resolve(__dirname, '..', 'assets', 'fonts', 'NotoSansKR.ttf'), 'Timeout Sans');
 
@@ -97,9 +98,9 @@ function baseCanvas(height) {
   return { canvas, ctx };
 }
 
-async function renderPersonalCard({ profile, count, rank }) {
+async function renderPersonalCard({ profile, count, rank, weapon, balance = 0 }) {
   const avatar = await fetchAvatar(profile.avatarURL);
-  const { canvas, ctx } = baseCanvas(288);
+  const { canvas, ctx } = baseCanvas(weapon ? 384 : 288);
   drawAvatar(ctx, profile, avatar, 40, 56, 176);
   ctx.strokeStyle = COLORS.accent;
   ctx.lineWidth = 3;
@@ -116,6 +117,11 @@ async function renderPersonalCard({ profile, count, rank }) {
     const x = 264 + index * 336;
     text(ctx, label, x, 159, 24, COLORS.muted, 500, 300);
     fitNumber(ctx, value, x, 220, 56, 300, color);
+  }
+  if (weapon) {
+    text(ctx, `앵무새의 검 +${weapon.level}강`, 40, 302, 36, COLORS.accent, 700, 880);
+    text(ctx, weapon.level ? `판매가 ${number(weaponSalePrice(weapon.level))}P` : '0강은 판매 불가', 920, 302, 24, COLORS.muted, 500, 460, 'right');
+    text(ctx, `포인트 ${number(balance)}P`, 40, 350, 24, COLORS.text, 500, 880);
   }
   return canvas.encode('png');
 }

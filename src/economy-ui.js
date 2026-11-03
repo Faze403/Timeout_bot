@@ -51,6 +51,8 @@ const commandNames = new Set(ECONOMY_COMMANDS.map((command) => command.name));
 const isEconomyButton = (id) => /^economy:(draw|cancel):[\w-]+$/.test(id ?? '');
 const number = (value) => value.toLocaleString('ko-KR');
 const transactionNames = { attendance: '출석', 'timeout-reward': '타임아웃 위로금',
+  'weapon-enhance': '무기 강화',
+  'weapon-sell': '무기 판매',
   gamble: '도박', draw: '뽑기', 'shield-use': '사면권 사용', 'prize-settle': '경품 처리',
   'admin-add': '포인트 추가', 'admin-remove': '포인트 차감', 'admin-set': '포인트 설정',
   'transfer-out': '포인트 전달', 'transfer-in': '포인트 받음',
@@ -71,14 +73,16 @@ function receiptText(receipt) {
   // Leave room for five receipts within Discord's 2,000-character message limit.
   const reason = receipt.reason ? `\n  사유: ${escapeMarkdown(receipt.reason.slice(0, 80))}${receipt.reason.length > 80 ? '…' : ''}` : '';
   const count = receipt.type === 'draw' && receipt.count > 1 ? ` ${number(receipt.count)}연차` : '';
+  const weapon = receipt.type === 'weapon-enhance' ? ` · ${receipt.previousLevel}→${receipt.level}강 ${receipt.succeeded ? '성공' : '실패'} · 타임아웃 ${receipt.timeoutCost}회 사용`
+    : receipt.type === 'weapon-sell' ? ` · ${receipt.soldLevel}강 → 0강` : '';
   const stock = receipt.type.startsWith('stock-')
-    ? ` · ${require('./stock-market').findStock(receipt.stockId)?.name ?? receipt.stockId} ${formatHundredths(receipt.quantityUnits ?? parseCoinQuantity(receipt.quantity))}개`
+    ? ` · ${require('./legacy-market-data').findStock(receipt.stockId)?.name ?? receipt.stockId} ${formatHundredths(receipt.quantityUnits ?? parseCoinQuantity(receipt.quantity))}개`
       + (receipt.type === 'stock-burn'
         ? ` 소각 · 잔여 ${formatHundredths(receipt.holdingUnits)}개${receipt.profit < 0 ? ` · 확정 손실 ${number(-receipt.profit)}P` : ''}`
         : ` × ${number(receipt.price)}P`) : '';
   const settlementFee = receipt.settlementFeeHundredths && receipt.settlementFeeHundredths !== '0'
     ? ` · 정산 수수료 ${formatHundredths(receipt.settlementFeeHundredths)}P` : '';
-  return `• ${transactionNames[receipt.type] ?? '거래'}${count} ${receipt.delta >= 0 ? '+' : ''}${number(receipt.delta)}P → ${number(receipt.balance)}P${stock}${settlementFee}${counterparty}${actor}${reason}`;
+  return `• ${transactionNames[receipt.type] ?? '거래'}${count}${weapon} ${receipt.delta >= 0 ? '+' : ''}${number(receipt.delta)}P → ${number(receipt.balance)}P${stock}${settlementFee}${counterparty}${actor}${reason}`;
 }
 const probabilityText = (isOwner = false) => DRAW_PRIZES.map((prize) => {
   const ownerPoints = isOwner ? ownerPrizePoints(prize.id) : 0;

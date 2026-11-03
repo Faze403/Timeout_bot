@@ -11,7 +11,7 @@ const statsStore = { getGuildStats() { return { total: 78, entries }; } };
 
 test('profile resolution prefers guild identity, including a guild-specific avatar', async () => {
   const harness = createHarness();
-  const interaction = harness.createInteraction('내타임아웃');
+  const interaction = harness.createInteraction('내프로필');
   interaction.member = {
     displayName: '서버 닉네임',
     displayAvatarURL(options) {
@@ -66,13 +66,13 @@ test('missing attachment permission preserves the public text record and navigat
 
 test('missing embed permission returns plain text without changing visibility', async () => {
   const harness = createHarness({ statsStore });
-  const interaction = harness.createInteraction('내타임아웃', { userId: '1' });
+  const interaction = harness.createInteraction('내프로필', { userId: '1' });
   interaction.appPermissions = { has(permission) { return permission !== PermissionFlagsBits.EmbedLinks; } };
   await harness.interact(interaction);
   const reply = interaction.replies[0];
-  assert.match(reply.content, /1님의 타임아웃 기록/);
+  assert.match(reply.content, /1님의 프로필/);
   assert.match(reply.content, /12회/);
-  assert.doesNotMatch(reply.content, /누적/);
+  assert.doesNotMatch(reply.content, /강화 시도|실패 시|사용 가능|강화에 사용/);
   assert.equal(reply.embeds.length, 0);
   assert.equal(reply.files.length, 0);
   assert.equal(reply.flags, undefined);
@@ -80,7 +80,7 @@ test('missing embed permission returns plain text without changing visibility', 
 
 test('an image upload failure retries with the text record', async () => {
   const harness = createHarness();
-  const interaction = harness.createInteraction('내타임아웃');
+  const interaction = harness.createInteraction('내프로필');
   const editReply = interaction.editReply.bind(interaction);
   interaction.editReply = async (payload) => {
     if (payload.files?.length) throw new Error('Attachments unavailable');

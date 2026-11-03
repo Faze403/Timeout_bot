@@ -67,20 +67,6 @@ test('timeout compensation deduplicates messages and is capped at three rewards 
   assert.equal(store.getWallet('guild', 'user').timeoutRewards, 1);
 });
 
-test('gamble pays twice the stake on a win, loses the stake on a loss, and rejects invalid or duplicate requests', (t) => {
-  const { store } = fixture(t);
-  store.adjustPoints('guild', 'user', 'add', 100, 'owner', 'attendance', beforeMidnight);
-  const won = store.gamble('guild', 'user', 30, 0, 0, 'win');
-  assert.equal(won.payout, 60);
-  assert.equal(won.balance, 130);
-  assert.equal(store.gamble('guild', 'user', 30, 0, 1, 'loss').balance, 100);
-  assert.throws(() => store.gamble('guild', 'user', 30, 0, 0, 'win'), /이미 처리/);
-  for (const amount of [-1, 0, 9, 10.5, RULES.maximumBet + 1, NaN, Infinity]) {
-    assert.throws(() => store.gamble('guild', 'user', amount, 0, 0, `invalid-${amount}`), /베팅/);
-  }
-  assert.throws(() => store.gamble('guild', 'user', 101, 0, 0, 'overdraft'), /부족/);
-  assert.equal(store.getWallet('guild', 'user').balance, 100);
-});
 
 test('candidate ticket boundaries cover the full range before the independent rare prize gate', () => {
   const counts = Object.fromEntries(DRAW_PRIZES.map((prize) => [prize.id, 0]));
@@ -117,12 +103,11 @@ test('draw debits its cost and awards points, shields, durable game claims or du
   assert.equal(restarted.getPrizes('other-guild').length, 0);
 });
 
-test('pending timeout blocks gambling/draws and refunds only once', (t) => {
+test('pending timeout blocks draws and refunds only once', (t) => {
   const { store } = fixture(t);
   store.adjustPoints('guild', 'user', 'add', 100, 'owner', 'attendance', beforeMidnight);
   const { prizeId } = store.draw('guild', 'user', 760_000, 'draw', beforeMidnight);
   store.rewardTimeout('guild', 'user', 'other-timeout', beforeMidnight);
-  assert.throws(() => store.gamble('guild', 'user', 10, 0, 0, 'gamble'), /타임아웃/);
   assert.throws(() => store.draw('guild', 'user', 0, 'draw-again'), /타임아웃/);
   assert.equal(store.settlePrize('guild', prizeId, 'refunded', 'owner').balance, 120);
   assert.throws(() => store.settlePrize('guild', prizeId, 'refunded', 'owner'), /이미 처리/);
@@ -201,9 +186,9 @@ test('member lock serializes asynchronous transactions and releases even on fail
 test('point rankings sort current balances, retain zero balances, share tied ranks and isolate guilds', (t) => {
   const { store, filePath } = fixture(t);
   for (const userId of ['b', 'a', 'owner', 'zero']) store.adjustPoints('guild', userId, 'add', 100, 'owner', `seed-${userId}`, beforeMidnight);
-  store.gamble('guild', 'a', 100, 0, 0, 'a-win');
-  store.gamble('guild', 'b', 100, 0, 0, 'b-win');
-  store.gamble('guild', 'zero', 100, 0, 1, 'zero-loss');
+  store.adjustPoints('guild', 'a', 'add', 100, 'owner', 'a-win');
+  store.adjustPoints('guild', 'b', 'add', 100, 'owner', 'b-win');
+  store.adjustPoints('guild', 'zero', 'remove', 100, 'owner', 'zero-loss');
   store.adjustPoints('other-guild', 'outsider', 'add', 100, 'owner', 'outsider', beforeMidnight);
   assert.deepEqual(store.getGuildRanking('guild'), { total: 500n, entries: [
     { userId: 'a', balance: 200, rank: 1 }, { userId: 'b', balance: 200, rank: 1 },
@@ -215,7 +200,7 @@ test('point rankings sort current balances, retain zero balances, share tied ran
   assert.deepEqual(new EconomyStore(filePath).getGuildRanking('guild'), store.getGuildRanking('guild'));
   assert.deepEqual(store.getGuildRanking('unknown'), { total: 0n, entries: [] });
   assert.equal(store.getGuildRanking('other-guild').entries.length, 1);
-  store.gamble('guild', 'b', 100, 0, 0, 'b-new-win');
+  store.adjustPoints('guild', 'b', 'add', 100, 'owner', 'b-new-win');
   assert.deepEqual(store.getGuildRanking('guild').entries[0], { userId: 'b', balance: 300, rank: 1 });
 });
 

@@ -14,7 +14,7 @@ try {
     $versionText = & $node -p 'process.versions.node'
     if ($LASTEXITCODE -ne 0 -or ([version]$versionText).Major -lt 22) { throw '웹 배포에는 Node.js 22 이상이 필요합니다.' }
     $config = Join-Path $projectDirectory 'cloudflare\wrangler.toml'
-    if (-not (Test-Path -LiteralPath $config -PathType Leaf)) { throw 'cloudflare\wrangler.toml 설정 파일이 없습니다. docs\coin-market-web.md를 확인해 주세요.' }
+    if (-not (Test-Path -LiteralPath $config -PathType Leaf)) { throw 'cloudflare\wrangler.toml 설정 파일이 없습니다. docs\weapon-web.md를 확인해 주세요.' }
     $opsDirectory = Join-Path $projectDirectory 'data\ops'
     [void][IO.Directory]::CreateDirectory($opsDirectory)
     $operationLock = Get-OperationLock (Join-Path $opsDirectory 'deploy-web.lock')
@@ -22,7 +22,7 @@ try {
     [void](Start-Transcript -LiteralPath $log)
     $transcribing = $true
     Write-Output '웹 테스트를 실행합니다. 봇은 재시작하지 않습니다.' | Out-Host
-    & $node --test test/market-web.test.js test/market-page.test.js | Out-Host
+    & $node --test test/weapon-web.test.js test/weapon-page.test.js | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "웹 테스트가 실패하여 배포하지 않았습니다. 로그: $log" }
     $env:WRANGLER_SEND_METRICS = 'false'
     # Fail with instructions if authentication expired instead of waiting for hidden input.

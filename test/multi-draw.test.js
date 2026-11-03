@@ -160,7 +160,7 @@ test('count errors and balances spent after confirmation remain private and neve
   }
   const start = harness.createInteraction('뽑기', { count: 10 });
   await harness.interact(start);
-  harness.store.gamble('guild', 'member', 100, 0, 1, 'spend', clock);
+  harness.store.adjustPoints('guild', 'member', 'remove', 100, 'owner', 'spend', clock);
   const click = button(harness, start);
   await harness.interact(click);
   assert.match(click.replies.at(-1).content, /뽑기 포인트가 부족/);
@@ -227,24 +227,4 @@ test('grouped Steam rewards retain quantities in public results and private wall
   const fulfilled = harness.createInteraction('포인트');
   await harness.interact(fulfilled);
   assert.match(fulfilled.replies[0].content, /지급 완료 10건/);
-});
-
-test('maximum bets settle exactly and balance overflow is rejected for both outcomes before any change', (t) => {
-  const { store, filePath } = setup(t);
-  const amount = RULES.maximumBet;
-  seed(store, amount);
-  const win = store.gamble('guild', 'member', amount, 0, 0, 'maximum-win', clock);
-  assert.equal(win.balance, amount * 2);
-  assert.equal(win.payout, amount * 2);
-  seed(store, amount, 'loser');
-  assert.equal(store.gamble('guild', 'loser', amount, 0, 1, 'maximum-loss', clock).balance, 0);
-  assert.equal(new EconomyStore(filePath).getWallet('guild', 'member').balance, amount * 2);
-  seed(store, Number.MAX_SAFE_INTEGER, 'full');
-  const before = store.getWallet('guild', 'full');
-  for (const outcome of [0, 1]) {
-    assert.throws(() => store.gamble('guild', 'full', 10, 0, outcome, `overflow-${outcome}`, clock), /당첨 후 잔액/);
-    assert.deepEqual(store.getWallet('guild', 'full'), before);
-  }
-  seed(store, Number.MAX_SAFE_INTEGER - 10, 'boundary');
-  assert.equal(store.gamble('guild', 'boundary', 10, 0, 0, 'boundary-win', clock).balance, Number.MAX_SAFE_INTEGER);
 });

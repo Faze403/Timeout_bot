@@ -2,7 +2,7 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { demoMarket } from './market-demo.mjs';
+import { demoWeapons } from './weapons-demo.mjs';
 
 const root = path.resolve(fileURLToPath(new URL('../web/', import.meta.url)));
 const portIndex = process.argv.indexOf('--port');
@@ -14,11 +14,11 @@ const mime = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=u
 const server = http.createServer(async (request, response) => {
   const url = new URL(request.url, 'http://127.0.0.1');
   if (request.method !== 'GET') { response.writeHead(405).end(); return; }
-  if (url.pathname === '/api/market') {
+  if (url.pathname === '/api/weapons') {
     response.setHeader('Content-Type', 'application/json; charset=utf-8');
     response.setHeader('Cache-Control', 'no-store');
     if (url.searchParams.get('preview') === 'error') { response.writeHead(503).end('{}'); return; }
-    response.end(JSON.stringify(demoMarket(url.searchParams.get('preview')))); return;
+    response.end(JSON.stringify(demoWeapons(url.searchParams.get('preview')))); return;
   }
   let decoded;
   try { decoded = decodeURIComponent(url.pathname); } catch { response.writeHead(400).end(); return; }
@@ -33,6 +33,6 @@ const server = http.createServer(async (request, response) => {
   } catch { response.writeHead(404).end(); }
 });
 server.listen(port, '127.0.0.1', () => {
-  console.log(`코인 시세판 미리보기: http://127.0.0.1:${port}`);
+  console.log(`서버 무기고 미리보기: http://127.0.0.1:${port}`);
   console.log('예시 데이터만 사용합니다. 실제 봇 실행·로그인·데이터 변경·외부 배포를 하지 않습니다.');
 });

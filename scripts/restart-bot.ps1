@@ -27,7 +27,9 @@ try {
         # Atomic JSON saves preserve the last committed data during termination.
         Stop-Process -Id $bot.ProcessId -ErrorAction Stop
         Wait-Process -Id $bot.ProcessId -Timeout 15 -ErrorAction SilentlyContinue
-        if (Get-Process -Id $bot.ProcessId -ErrorAction SilentlyContinue) { throw '기존 봇이 종료되지 않아 새 봇을 실행하지 않았습니다.' }
+        # A terminated process can briefly retain an observable process handle.
+        $remainingProcess = Get-Process -Id $bot.ProcessId -ErrorAction SilentlyContinue
+        if ($remainingProcess -and -not $remainingProcess.HasExited) { throw '기존 봇이 종료되지 않아 새 봇을 실행하지 않았습니다.' }
     }
     if (@(Get-BotProcesses $projectDirectory).Count) { throw '봇 프로세스가 남아 있어 중복 실행을 중단했습니다.' }
 

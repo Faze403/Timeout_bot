@@ -3,6 +3,7 @@ const {
   EmbedBuilder, MessageFlags, PermissionFlagsBits, escapeMarkdown,
 } = require('discord.js');
 const { renderPersonalCard, renderLeaderboardCard, cleanText } = require('./stats-cards');
+const { emptyWeapon, WEAPON_NAME, weaponSalePrice } = require('./weapon-rules');
 
 const PAGE_SIZE = 10;
 const number = (value) => value.toLocaleString('ko-KR');
@@ -71,7 +72,7 @@ async function sendCard(interaction, { embed, render, filename, alt, components 
   }
 }
 
-async function handleStatsInteraction(interaction, store, { logger = console } = {}) {
+async function handleStatsInteraction(interaction, store, { logger = console, economyStore } = {}) {
   try {
     if (!interaction.guild) {
       await interaction.reply({ content: '이 명령어는 서버에서만 사용할 수 있습니다.', flags: MessageFlags.Ephemeral });
@@ -79,7 +80,7 @@ async function handleStatsInteraction(interaction, store, { logger = console } =
     }
     const { total, entries } = store.getGuildStats(interaction.guild.id);
     const isButton = interaction.isButton?.() ?? false;
-    const isPersonal = !isButton && interaction.commandName === '내타임아웃';
+    const isPersonal = !isButton && interaction.commandName === '내프로필';
     const pageCount = Math.max(1, Math.ceil(entries.length / PAGE_SIZE));
     const requestedPage = isPersonal ? 1 : isButton
       ? Number(interaction.customId.split(':')[1]) : interaction.options.getInteger('페이지') ?? 1;
@@ -96,17 +97,22 @@ async function handleStatsInteraction(interaction, store, { logger = console } =
       const entry = entries.find(({ userId }) => userId === interaction.user.id);
       const count = entry?.count ?? 0;
       const rankLabel = entry ? `${entry.rank}위 / ${entries.length}명` : '아직 기록이 없습니다.';
-      const title = `${profile.displayName}님의 타임아웃 기록`;
+      const weapon = economyStore?.getWeapon?.(interaction.guild.id, interaction.user.id, count)
+        ?? { ...emptyWeapon(), timeoutsAvailable: count };
+      const balance = economyStore?.getWallet?.(interaction.guild.id, interaction.user.id)?.balance ?? 0;
+      const title = `${profile.displayName}님의 프로필`;
       const embed = new EmbedBuilder().setTitle(title).setColor(0x5865F2)
-        .setDescription(`랜덤 타임아웃 횟수: **${number(count)}회**`)
+        .setDescription(`**${WEAPON_NAME} +${weapon.level}강**\n`
+          + `누적 랜덤 타임아웃 횟수: **${number(count)}회**\n`
+          + `포인트: **${number(balance)}P** · 판매가: ${weapon.level ? `${number(weaponSalePrice(weapon.level))}P` : '0강은 판매 불가'}`)
         .addFields(
           { name: '서버 내 순위', value: rankLabel, inline: true },
         );
       if (profile.avatarURL) embed.setThumbnail(profile.avatarURL);
       await sendCard(interaction, {
-        embed, logger, filename: 'timeout-profile.png',
-        alt: `${title} · 랜덤 타임아웃 ${number(count)}회 · 서버 내 ${rankLabel}`,
-        render: () => renderPersonalCard({ profile, count, rank: entry?.rank }),
+        embed, logger, filename: 'weapon-profile.png',
+        alt: `${title} · ${WEAPON_NAME} +${weapon.level}강 · 누적 랜덤 타임아웃 ${number(count)}회 · 서버 내 ${rankLabel} · 포인트 ${number(balance)}P · ${weapon.level ? `판매가 ${number(weaponSalePrice(weapon.level))}P` : '0강은 판매 불가'}`,
+        render: () => renderPersonalCard({ profile, count, rank: entry?.rank, weapon, balance }),
       });
       return;
     }

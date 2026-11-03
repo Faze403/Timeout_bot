@@ -139,7 +139,7 @@ test('points ranking reads fresh balances without changing the save and private 
   const query = harness.createInteraction('포인트랭킹');
   await harness.interact(query);
   assert.equal(fs.readFileSync(harness.filePath, 'utf8'), before);
-  harness.store.gamble('guild', '02', 100, 0, 0, 'win');
+  harness.store.adjustPoints('guild', '02', 'add', 100, 'owner', 'win');
   const fresh = harness.createInteraction('포인트랭킹');
   await harness.interact(fresh);
   assert.match(fresh.deliveries.at(-1).payload.files[0].description, /1위 멤버 02 200P/);

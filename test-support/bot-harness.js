@@ -50,26 +50,10 @@ function createHarness({ lottoRoll = 1, timeoutRoll = 1, timeoutOutcomeRoll = 0,
           logger: { error(...args) { calls.errors.push(args); } },
         }) };
       }
-      if (moduleName === './stock-ui') {
-        const ui = sourceRequire(moduleName);
-        return { ...ui, createStockHandler: (economy) => ui.createStockHandler(economy, {
-          ...(now ? { now } : {}), ...(stockRender ? { render: stockRender } : {}),
-          logger: { error(...args) { calls.errors.push(args); } },
-        }) };
-      }
-      if (moduleName === './stock-market') return {
-        ...sourceRequire(moduleName), startMarketTicker(_store, options) {
-          calls.marketStarts += 1; calls.marketOptions = options;
-          return () => { calls.marketStopped = true; };
-        },
-      };
-      if (moduleName === './market-publisher' && marketPublisher !== undefined) return {
-        createMarketPublisher() { return marketPublisher; },
-      };
       if (moduleName === './stats-ui') {
         const statsUI = sourceRequire(moduleName);
-        return { ...statsUI, handleStatsInteraction: (interaction, timeoutStore) =>
-          statsUI.handleStatsInteraction(interaction, timeoutStore, { logger: { error(...args) { calls.errors.push(args); } } }) };
+        return { ...statsUI, handleStatsInteraction: (interaction, timeoutStore, options) =>
+          statsUI.handleStatsInteraction(interaction, timeoutStore, { ...options, logger: { error(...args) { calls.errors.push(args); } } }) };
       }
       if (moduleName === 'node:crypto') {
         return { randomInt(max) {
@@ -173,7 +157,7 @@ function createHarness({ lottoRoll = 1, timeoutRoll = 1, timeoutOutcomeRoll = 0,
       async deferUpdate() {
         this.deferred = true;
         this.ephemeral = this.message?.flags?.has?.(discord.MessageFlags.Ephemeral)
-          ?? /^economy:/.test(this.customId ?? '');
+          ?? /^(economy:|weapon-sale:)/.test(this.customId ?? '');
         this.deferrals.push('update');
       },
       async editReply(payload) {

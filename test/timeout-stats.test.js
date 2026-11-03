@@ -129,9 +129,8 @@ test('owner manual timeouts are excluded without changing existing random counts
   assert.equal(store.getGuildStats('guild').total, 1);
 });
 
-test('owner exemptions and lottery kicks are excluded', async (t) => {
+test('lottery owner exemptions and lottery kicks are excluded from timeout counts', async (t) => {
   for (const [name, lottoRoll, isOwner] of [
-    ['owner timeout exemption', 1, true],
     ['owner lottery exemption', 0, true],
     ['lottery kick', 0, false],
   ]) {
@@ -146,14 +145,63 @@ test('owner exemptions and lottery kicks are excluded', async (t) => {
   }
 });
 
+test('owner random timeout wins persist and accumulate before announcement, without moderation, shields or compensation', async (t) => {
+  const { store, filePath } = createStore(t);
+  const harness = createHarness({ timeoutRoll: 0, statsStore: store, economyStore: {
+    useShield() { assert.fail('Owner exemption must not spend a shield.'); },
+    rewardTimeout() { assert.fail('Owner count alone must not grant actual-timeout compensation.'); },
+    getPrizes() { return []; },
+  } });
+  const message = harness.createMessage();
+  message.author.id = 'owner'; message.member.moderatable = false;
+  message.channel.send = async content => {
+    assert.ok(new TimeoutStatsStore(filePath).getGuildStats('guild').entries.some(e => e.userId === 'owner' && e.count > 0));
+    harness.calls.messages.push(content);
+  };
+  await harness.handle(message); await harness.handle(message);
+  assert.equal(new TimeoutStatsStore(filePath).getGuildStats('guild').entries[0].count, 2);
+  assert.equal(store.getGuildStats('other-guild').total, 0);
+  assert.equal(harness.calls.timeouts.length, 0);
+  assert.equal(harness.calls.kicks.length, 0);
+  assert.match(harness.calls.messages[0], /1회가 기록/);
+  assert.equal(harness.calls.errors.length, 0);
+});
+
+test('owner losing draws and manual self-timeouts cannot create usable counts', async (t) => {
+  const { store } = createStore(t);
+  const harness = createHarness({ timeoutRoll: 0.008, statsStore: store });
+  const message = harness.createMessage(); message.author.id = 'owner';
+  await harness.handle(message);
+  await harness.interact(harness.createInteraction('to', { userId: 'owner', targetUserId: 'owner' }));
+  assert.equal(store.getGuildStats('guild').total, 0);
+  assert.equal(harness.calls.timeouts.length, 0);
+  assert.equal(harness.calls.errors.length, 0);
+});
+
+test('owner announcement failures preserve saved wins, while save failures clearly report that no count was earned', async (t) => {
+  const { store } = createStore(t);
+  const announcement = createHarness({ timeoutRoll: 0, statsStore: store, sendError: new Error('Missing Access') });
+  const message = announcement.createMessage(); message.author.id = 'owner';
+  await announcement.handle(message);
+  assert.equal(store.getGuildStats('guild').total, 1);
+  assert.equal(announcement.calls.errors.length, 1);
+
+  const saving = createHarness({ timeoutRoll: 0, statsStore: { recordTimeout() { throw new Error('Disk full'); } } });
+  const second = saving.createMessage(); second.author.id = 'owner';
+  await saving.handle(second);
+  assert.match(saving.calls.errors[0][0], /save owner random timeout count/);
+  assert.match(saving.calls.messages[0], /저장에 실패/);
+  assert.doesNotMatch(saving.calls.messages[0], /1회가 기록/);
+});
+
 test('both statistics commands register for everyone alongside the owner command', async () => {
   const harness = createHarness();
   let commands;
   const guild = { id: 'guild', commands: { async set(payload) { commands = payload; } } };
   harness.handlers.get(discord.Events.ClientReady)({ user: { tag: 'bot' }, guilds: { cache: new Map([['guild', guild]]) } });
-  assert.equal(commands.length, 13);
+  assert.equal(commands.length, 16);
   assert.deepEqual(Array.from(commands, (command) => command.name),
-    ['to', '내타임아웃', '타임아웃랭킹', '출석', '포인트', '포인트랭킹',
+    ['to', '내프로필', '타임아웃랭킹', '강화', '강화확률', '무기판매', '출석', '포인트', '포인트랭킹',
       '포인트추가', '포인트차감', '포인트설정', '포인트전달', '뽑기', '뽑기확률', '경품']);
   assert.equal(harness.calls.marketStarts, 0);
   assert.equal(commands[0].default_member_permissions, discord.PermissionFlagsBits.Administrator.toString());
@@ -161,7 +209,7 @@ test('both statistics commands register for everyone alongside the owner command
   assert.equal(commands[2].default_member_permissions, null);
   commands = null;
   await harness.handlers.get(discord.Events.GuildCreate)(guild);
-  assert.equal(commands.length, 13);
+  assert.equal(commands.length, 16);
 });
 
 test('an ordinary member can publicly query their own count and rank', async (t) => {
@@ -171,17 +219,17 @@ test('an ordinary member can publicly query their own count and rank', async (t)
   store.recordTimeout('guild', 'other');
   store.recordTimeout('other-guild', 'member');
   const harness = createHarness({ statsStore: store });
-  const interaction = harness.createInteraction('내타임아웃');
+  const interaction = harness.createInteraction('내프로필');
   interaction.member = { displayName: '테스트유저' };
   await harness.interact(interaction);
   const reply = interaction.replies[0];
   const embed = reply.embeds[0].toJSON();
   assert.equal(reply.flags, undefined);
-  assert.equal(embed.title, '테스트유저님의 타임아웃 기록');
-  assert.equal(embed.image.url, 'attachment://timeout-profile.png');
+  assert.equal(embed.title, '테스트유저님의 프로필');
+  assert.equal(embed.image.url, 'attachment://weapon-profile.png');
   assert.match(reply.files[0].description, /랜덤 타임아웃 1회/);
   assert.match(reply.files[0].description, /2위 \/ 2명/);
-  assert.doesNotMatch(reply.files[0].description, /누적/);
+  assert.doesNotMatch(reply.files[0].description, /강화 시도|실패 시|사용 가능|강화에 사용/);
   assert.equal(interaction.deferrals.length, 1);
   assert.equal(interaction.deferrals[0], undefined);
 });
@@ -190,7 +238,7 @@ test('a user without a record gets zero and no rank', async (t) => {
   const { store } = createStore(t);
   store.recordTimeout('guild', 'other');
   const harness = createHarness({ statsStore: store });
-  const interaction = harness.createInteraction('내타임아웃');
+  const interaction = harness.createInteraction('내프로필');
   await harness.interact(interaction);
   assert.match(interaction.replies[0].files[0].description, /랜덤 타임아웃 0회/);
   assert.match(interaction.replies[0].files[0].description, /아직 기록/);
@@ -238,7 +286,7 @@ test('empty leaderboard is readable and invalid pages get a private error', asyn
 
 test('statistics commands require a guild and the manual command still requires the owner', async () => {
   const harness = createHarness();
-  for (const command of ['내타임아웃', '타임아웃랭킹']) {
+  for (const command of ['내프로필', '타임아웃랭킹']) {
     const interaction = harness.createInteraction(command);
     interaction.guild = null;
     await harness.interact(interaction);
@@ -252,7 +300,7 @@ test('statistics commands require a guild and the manual command still requires 
 
 test('a statistics lookup error returns a private error message', async () => {
   const harness = createHarness({ statsStore: { getGuildStats() { throw new Error('Unavailable'); } } });
-  const interaction = harness.createInteraction('내타임아웃');
+  const interaction = harness.createInteraction('내프로필');
   await harness.interact(interaction);
   assert.match(interaction.replies[0].content, /조회하는 중 오류/);
   assert.equal(interaction.replies[0].flags, discord.MessageFlags.Ephemeral);

@@ -25,6 +25,7 @@ async function main() {
   const total = [...counts, ...remainingCounts].reduce((sum, count) => sum + count, 0);
   const personal = await renderPersonalCard({
     profile: entries[4].profile, count: 61, rank: entries[4].rank,
+    weapon: { level: 16, attempts: 72, timeoutsSpent: 4, timeoutsAvailable: 57 }, balance: 123_456_789,
   });
   const leaderboard = await renderLeaderboardCard({
     guildName: '타임아웃 라운지', entries, total, userCount: 23, page: 1, pageCount: 3, viewerId: '5',
@@ -32,10 +33,12 @@ async function main() {
   const empty = await renderPersonalCard({
     profile: { displayName: '처음 오신 분', username: 'new_member' },
     count: 0,
+    weapon: { level: 0, attempts: 0, timeoutsSpent: 0, timeoutsAvailable: 0 },
   });
   const longName = await renderPersonalCard({
     profile: { displayName: '한글닉네임이아주길어도카드영역을벗어나지않아야합니다', username: 'a_very_long_username_for_layout_review' },
     count: 999999, rank: 123456,
+    weapon: { level: 20, attempts: 999999, timeoutsSpent: 999999, timeoutsAvailable: 0 }, balance: Number.MAX_SAFE_INTEGER,
   });
   const emptyLeaderboard = await renderLeaderboardCard({
     guildName: '타임아웃 라운지', entries: [], total: 0, userCount: 0, page: 1, pageCount: 1, viewerId: '5',

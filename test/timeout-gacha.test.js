@@ -37,7 +37,7 @@ test('non-winners, exempt owners, and lottery winners skip the duration draw', a
       await harness.handle(message);
       assert.deepEqual(harness.calls.draws, [8_145_060]);
       assert.equal(harness.calls.timeouts.length, 0);
-      assert.equal(harness.calls.records.length, 0);
+      assert.equal(harness.calls.records.length, isOwner ? 1 : 0);
     });
   }
 });

@@ -1,6 +1,6 @@
-import { validSnapshot, marketStatus } from '../web/market.mjs';
+import { validSnapshot, syncStatus } from '../web/weapons.mjs';
 
-const MAX_BODY_BYTES = 250_000;
+const MAX_BODY_BYTES = 2_000_000;
 const headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store',
   'X-Content-Type-Options': 'nosniff' };
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers });
@@ -42,12 +42,14 @@ export function createWorker({ now = Date.now } = {}) {
       const pathname = new URL(request.url).pathname;
       if (!pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
       try {
-        if (pathname === '/api/market' && request.method === 'GET') {
+        if (pathname === '/api/weapons' && request.method === 'GET') {
           const row = await env.DB.prepare('SELECT payload, status, last_seen_at FROM market_state WHERE id = 1').first();
           const serverTime = now();
-          if (!row) return json({ snapshot: null, status: 'waiting', lastSeenAt: null, serverTime });
-          const data = { snapshot: JSON.parse(row.payload), status: row.status, lastSeenAt: row.last_seen_at, serverTime };
-          data.status = marketStatus(data, serverTime);
+          const snapshot = row ? JSON.parse(row.payload) : null;
+          // Existing installations keep their table; an old coin snapshot is never exposed as weapons.
+          if (!validSnapshot(snapshot)) return json({ snapshot: null, status: 'waiting', lastSeenAt: null, serverTime });
+          const data = { snapshot, status: row.status, lastSeenAt: row.last_seen_at, serverTime };
+          data.status = syncStatus(data, serverTime);
           return json(data);
         }
         if (pathname === '/api/publish' && request.method === 'POST') {
@@ -60,7 +62,7 @@ export function createWorker({ now = Date.now } = {}) {
             || !['open', 'closed'].includes(packet.status) || !Number.isSafeInteger(packet.sentAt)
             || Math.abs(packet.sentAt - time) > 120_000
             || (packet.snapshot !== undefined && (!validSnapshot(packet.snapshot) || packet.snapshot.updatedAt > time + 30_000))) {
-            return json({ error: 'Invalid market packet' }, 400);
+            return json({ error: 'Invalid weapon packet' }, 400);
           }
           // One bounded snapshot row: history does not accumulate in the cloud.
           let result;
@@ -79,7 +81,7 @@ export function createWorker({ now = Date.now } = {}) {
         }
         return json({ error: 'Not found' }, 404);
       } catch {
-        return json({ error: 'Market temporarily unavailable' }, 503);
+        return json({ error: 'Weapon overview temporarily unavailable' }, 503);
       }
     },
   };

@@ -4,8 +4,9 @@ const { randomInt, randomUUID } = require('node:crypto');
 const { RULES, DRAW_PRIZES, drawPrize, ownerPrizePoints, koreaDay } = require('./economy-rules');
 const { drawPrizeCounts, distributeTargets } = require('./draw-sampler');
 const { applyPointEvents } = require('./draw-events');
-const { STOCK_RULES, STOCKS, findStock, validHoldings, validMarket, advanceMarket, marketQuote } = require('./stock-market');
-const { COIN_SCALE, MAX_COIN_UNITS, parseCoinQuantity, positionUnits, quantityValue, makePosition } = require('./coin-amounts');
+// Read-only compatibility for season 1 saves; no coin trading or price updates.
+const { validHoldings, validMarket } = require('./legacy-market-data');
+const { emptyWeapon, validWeapon, enhancementStep, weaponSalePrice } = require('./weapon-rules');
 
 class EconomyError extends Error {}
 const emptyWallet = () => ({
@@ -22,6 +23,7 @@ function validData(data) {
     && Object.values(data.guilds).every((guild) => isObject(guild) && isObject(guild.users)
       && isObject(guild.prizes)
       && Object.values(guild.users).every((wallet) => isObject(wallet)
+        && validWeapon(wallet.weapon)
         && validHoldings(wallet.stocks)
         && ['balance', 'attendanceCount', 'timeoutRewards', 'shields'].every((key) => natural(wallet[key]))
         && wallet.timeoutRewards <= RULES.timeoutRewardsPerDay
@@ -41,9 +43,9 @@ function validData(data) {
 }
 
 class EconomyStore {
-  constructor(filePath, { onMarketUpdate = () => {}, logger = console } = {}) {
+  constructor(filePath, { onUpdate = () => {}, logger = console } = {}) {
     this.filePath = filePath;
-    this.onMarketUpdate = onMarketUpdate;
+    this.onUpdate = onUpdate;
     this.logger = logger;
     this.data = { version: 1, guilds: {} };
     try { this.data = JSON.parse(fs.readFileSync(filePath, 'utf8')); } catch (error) {
@@ -64,19 +66,61 @@ class EconomyStore {
       try { fs.unlinkSync(temporaryPath); } catch { /* Preserve the original error. */ }
       throw error;
     }
-    const previousMarket = this.data.stockMarket;
     this.data = next;
-    const market = next.stockMarket;
-    if (market && (market.updatedAt !== previousMarket?.updatedAt
-      || market.history.at(-1).prices.some((price, index) => price !== previousMarket?.history.at(-1).prices[index]))) {
-      // A command or trade may advance prices before the aligned ticker runs.
-      // Notification failure must never roll back an already-persisted transaction.
-      try { this.onMarketUpdate(); } catch (error) { this.logger.error('Failed to notify market update:', error); }
-    }
+    try { this.onUpdate(); } catch (error) { this.logger.error('Failed to notify saved update:', error); }
   }
 
   getWallet(guildId, userId) {
     return structuredClone(this.data.guilds[guildId]?.users[userId] ?? emptyWallet());
+  }
+
+  getWeapon(guildId, userId, timeoutTotal = 0) {
+    const weapon = structuredClone(this.data.guilds[guildId]?.users[userId]?.weapon ?? emptyWeapon());
+    return { ...weapon, timeoutsAvailable: Math.max(0, timeoutTotal - weapon.timeoutsSpent) };
+  }
+
+  enhanceWeapon(guildId, userId, timeoutTotal, id, now = new Date(), randomInteger = randomInt) {
+    if (!natural(timeoutTotal)) throw new EconomyError('타임아웃 기록을 확인할 수 없습니다.');
+    return this.transact(guildId, userId, 'weapon-enhance', id, now, (wallet, guild) => {
+      this.assertNoPendingTimeout(guild, userId);
+      const weapon = wallet.weapon ??= emptyWeapon();
+      if (id && weapon.lastRequestId === id) throw new EconomyError('이미 처리한 강화 요청입니다. /내프로필을 확인해 주세요.');
+      const step = enhancementStep(weapon.level);
+      if (!step) throw new EconomyError('이미 최대 20강입니다. 더 이상 강화할 수 없습니다.');
+      if (wallet.balance < step.pointCost) throw new EconomyError(`강화에는 ${step.pointCost.toLocaleString('ko-KR')}P가 필요합니다. /출석으로 포인트를 받아 주세요.`);
+      const available = Math.max(0, timeoutTotal - weapon.timeoutsSpent);
+      if (available < step.timeoutCost) throw new EconomyError(`${step.targetLevel}강 도전에는 타임아웃 ${step.timeoutCost}회가 필요합니다. 현재 ${available}회 사용 가능합니다.`);
+      if (!natural(weapon.attempts + 1) || !natural(weapon.timeoutsSpent + step.timeoutCost)) throw new EconomyError('강화 기록이 저장 가능한 범위를 벗어납니다.');
+      const roll = randomInteger(100);
+      if (!Number.isInteger(roll) || roll < 0 || roll >= 100) throw new Error('Invalid enhancement random sample.');
+      const previousLevel = weapon.level;
+      const succeeded = roll < step.successPercent;
+      wallet.balance -= step.pointCost;
+      weapon.level = succeeded ? previousLevel + 1 : step.timeoutCost > 0 ? 0 : previousLevel;
+      weapon.attempts += 1;
+      weapon.timeoutsSpent += step.timeoutCost;
+      if (id) weapon.lastRequestId = id;
+      return { ...step, previousLevel, level: weapon.level, succeeded, timeoutsSpent: weapon.timeoutsSpent,
+        timeoutsAvailable: available - step.timeoutCost };
+    });
+  }
+
+  sellWeapon(guildId, userId, id, expectedWeapon, now = new Date()) {
+    return this.transact(guildId, userId, 'weapon-sell', id, now, (wallet, guild) => {
+      this.assertNoPendingTimeout(guild, userId);
+      const weapon = wallet.weapon ??= emptyWeapon();
+      if (weapon.level === 0) throw new EconomyError('0강 무기는 판매할 수 없습니다. /강화로 먼저 강화해 주세요.');
+      if (expectedWeapon && (weapon.level !== expectedWeapon.level || weapon.attempts !== expectedWeapon.attempts)) {
+        throw new EconomyError('판매 확인 후 무기 상태가 바뀌었습니다. /무기판매로 새 가격을 확인해 주세요.');
+      }
+      const soldLevel = weapon.level;
+      const payout = weaponSalePrice(soldLevel);
+      if (!natural(wallet.balance + payout)) throw new EconomyError('판매 후 포인트가 저장 한도를 넘습니다. 포인트를 사용한 뒤 다시 판매해 주세요.');
+      wallet.balance += payout;
+      weapon.level = 0;
+      // Earned timeout totals and already-spent counts never get refunded by a sale.
+      return { soldLevel, payout, level: 0 };
+    });
   }
 
   getGuildRanking(guildId) {
@@ -94,97 +138,6 @@ class EconomyStore {
       total += BigInt(entry.balance);
     }
     return { total, entries };
-  }
-
-  refreshStockMarket(now = new Date(), randomInteger = randomInt) {
-    // Most queries need neither a clone nor a disk write.
-    if (this.data.stockMarket && this.data.stockMarket.history.at(-1).prices.length === STOCKS.length
-      && now.getTime() < this.data.stockMarket.updatedAt + STOCK_RULES.intervalMs) return false;
-    const next = structuredClone(this.data);
-    if (!advanceMarket(next, now, randomInteger)) return false;
-    this.save(next);
-    return true;
-  }
-
-  getStockQuote(stockId, period = '24h', now = new Date()) {
-    if (!findStock(stockId)) throw new EconomyError('종목을 목록에서 선택해 주세요.');
-    try { return marketQuote(this.data.stockMarket, stockId, period, now); } catch (error) {
-      if (error instanceof RangeError) throw new EconomyError('그래프 기간은 1시간, 24시간, 7일 중에서 선택해 주세요.');
-      throw error;
-    }
-  }
-
-  getStockPortfolio(guildId, userId) {
-    const wallet = this.getWallet(guildId, userId);
-    const prices = this.data.stockMarket.history.at(-1).prices;
-    const positions = STOCKS.map((stock, index) => {
-      const position = wallet.stocks?.[stock.id] ?? { quantity: 0, cost: 0 };
-      const units = positionUnits(position);
-      // This is the actual integer payout if the position is sold now.
-      const value = BigInt(prices[index]) * units / COIN_SCALE;
-      return { stock, cost: position.cost, quantity: quantityValue(units), quantityUnits: units,
-        averagePriceHundredths: units ? (BigInt(position.cost) * COIN_SCALE * 100n + units / 2n) / units : 0n,
-        price: prices[index], value, profit: value - BigInt(position.cost) };
-    }).filter((position) => position.quantityUnits > 0n);
-    const value = positions.reduce((sum, position) => sum + position.value, 0n);
-    const cost = positions.reduce((sum, position) => sum + BigInt(position.cost), 0n);
-    return { balance: wallet.balance, positions, value, cost, profit: value - cost,
-      totalAssets: value + BigInt(wallet.balance) };
-  }
-
-  tradeStock(guildId, userId, side, stockId, quantity, id, now = new Date(), randomInteger = randomInt) {
-    if (!['buy', 'sell'].includes(side) || !findStock(stockId)) throw new EconomyError('매매할 종목과 매수·매도를 확인해 주세요.');
-    let units;
-    try { units = parseCoinQuantity(quantity); } catch {
-      throw new EconomyError('수량은 0.01개 이상, 소수점 둘째 자리까지 입력해 주세요. 예: 0.5, 1.25');
-    }
-    // Market time advances independently of order success. Otherwise a rejected
-    // order could reroll a failed recovery (or undo a burn) within the same tick.
-    this.refreshStockMarket(now, randomInteger);
-    return this.transact(guildId, userId, `stock-${side}`, id, now, (wallet, guild, next) => {
-      const price = next.stockMarket.history.at(-1).prices[STOCKS.findIndex((stock) => stock.id === stockId)];
-      if (price === 0) throw new EconomyError('상장폐지된 코인은 매수·매도할 수 없습니다. 갱신마다 10% 확률로 100P에 복구되며, 복구 실패 시 잔여 보유량의 10%가 소각됩니다.');
-      const requestedGrossHundredths = BigInt(price) * units;
-      const amountBig = requestedGrossHundredths / COIN_SCALE;
-      if (amountBig > BigInt(Number.MAX_SAFE_INTEGER)) throw new EconomyError('거래 금액이 저장 가능한 범위를 벗어납니다. 수량을 줄여 주세요.');
-      if (amountBig < 1n) throw new EconomyError(`${side === 'buy' ? '매수' : '매도'} 정산 금액이 1P 미만입니다. 수량을 늘려 주세요. 주문은 체결되지 않았습니다.`);
-      // A floored payment can purchase only the affordable 0.01-coin units.
-      // Crediting the full requested quantity would make split buys create points.
-      const executedUnits = side === 'buy' ? amountBig * COIN_SCALE / BigInt(price) : units;
-      if (executedUnits < 1n) throw new EconomyError('버림 정산 후 받을 코인이 0.01개 미만입니다. 매수 수량을 늘려 주세요.');
-      const grossHundredths = BigInt(price) * executedUnits;
-      const settlementFeeHundredths = side === 'buy' ? amountBig * COIN_SCALE - grossHundredths
-        : grossHundredths - amountBig * COIN_SCALE;
-      const amount = Number(amountBig);
-      wallet.stocks ??= {};
-      const position = wallet.stocks[stockId] ?? { quantity: 0, cost: 0 };
-      const heldUnits = positionUnits(position);
-      let costBasis = amount;
-      let profit = 0;
-      if (side === 'buy') {
-        if (wallet.balance < amount) throw new EconomyError(`매수할 포인트가 부족합니다. ${amount.toLocaleString('ko-KR')}P가 필요합니다.`);
-        if (heldUnits + executedUnits > MAX_COIN_UNITS || amount > Number.MAX_SAFE_INTEGER - position.cost) {
-          throw new EconomyError('보유 수량 또는 매수 원금이 저장 가능한 범위를 벗어납니다.');
-        }
-        wallet.balance -= amount;
-        wallet.stocks[stockId] = makePosition(heldUnits + executedUnits, position.cost + amount);
-      } else {
-        if (heldUnits < units) throw new EconomyError('매도할 코인이 부족합니다. /내코인에서 보유 수량을 확인해 주세요.');
-        if (amount > Number.MAX_SAFE_INTEGER - wallet.balance) throw new EconomyError('매도 후 포인트가 저장 가능한 범위를 벗어납니다. 수량을 줄여 주세요.');
-        // Allocate integer cost proportionally; a final sale clears every remaining point of cost.
-        costBasis = Number(BigInt(position.cost) * units / heldUnits);
-        profit = amount - costBasis;
-        wallet.balance += amount;
-        if (heldUnits === units) delete wallet.stocks[stockId];
-        else wallet.stocks[stockId] = makePosition(heldUnits - units, position.cost - costBasis);
-      }
-      const remaining = positionUnits(wallet.stocks[stockId]);
-      return { stockId, quantity: quantityValue(executedUnits), quantityUnits: executedUnits.toString(), price, amount, costBasis, profit,
-        requestedQuantityUnits: units.toString(), requestedGrossHundredths: requestedGrossHundredths.toString(),
-        settlementFeeHundredths: settlementFeeHundredths.toString(),
-        grossHundredths: grossHundredths.toString(), holdingQuantity: quantityValue(remaining), holdingUnits: remaining.toString(),
-        priceAt: next.stockMarket.updatedAt };
-    });
   }
 
   transact(guildId, userId, type, id, now, action) {
@@ -265,26 +218,6 @@ class EconomyStore {
       recipient.receipts = recipient.receipts.slice(-100);
       // Both wallets and their receipts are committed by the same save in transact.
       return { amount, counterpartyId: recipientId };
-    });
-  }
-
-  gamble(guildId, userId, amount, choice, outcome, id, now = new Date()) {
-    if (!Number.isSafeInteger(amount) || amount < RULES.minimumBet || amount > RULES.maximumBet) {
-      throw new EconomyError(`베팅은 ${RULES.minimumBet}~${RULES.maximumBet.toLocaleString('ko-KR')}P 사이의 정수로 입력해 주세요.`);
-    }
-    if (![0, 1].includes(choice) || ![0, 1].includes(outcome)) throw new EconomyError('동전은 앞 또는 뒤를 선택해 주세요.');
-    return this.transact(guildId, userId, 'gamble', id, now, (wallet, guild) => {
-      this.assertNoPendingTimeout(guild, userId);
-      if (wallet.balance < amount) throw new EconomyError('베팅할 포인트가 부족합니다. /출석으로 포인트를 받아 주세요.');
-      // Reject for either coin outcome, so overflow cannot discard only wins.
-      if (amount > Number.MAX_SAFE_INTEGER - wallet.balance) {
-        const maximum = Math.min(RULES.maximumBet, Number.MAX_SAFE_INTEGER - wallet.balance);
-        throw new EconomyError(`당첨 후 잔액이 저장 가능한 범위를 벗어납니다. 현재 잔액에서는 최대 ${maximum.toLocaleString('ko-KR')}P까지 베팅할 수 있습니다.`);
-      }
-      const won = choice === outcome;
-      const payout = won ? amount * 2 : 0;
-      wallet.balance += won ? amount : -amount;
-      return { amount, choice, outcome, won, payout };
     });
   }
 

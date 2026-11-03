@@ -1,14 +1,14 @@
 {
   "name": "timeout_bot",
   "version": "1.0.0",
-  "description": "채팅마다 0.8% 확률로 당첨 후 50:50으로 30초 또는 픽뚫 1분 타임아웃, 로또 1등 확률로 서버 추방을 적용하는 Discord 봇 (discord.js)",
+  "description": "시즌 2 무기 강화·프로필·서버 무기고와 랜덤 타임아웃을 제공하는 Discord 봇",
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
     "dev": "node --watch index.js",
     "test": "node --test",
     "preview:stats": "node scripts/preview-stats.js",
-    "preview:market": "node scripts/preview-market-web.mjs",
+    "preview:weapons": "node scripts/preview-weapons-web.mjs",
     "restart:bot": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/restart-bot.ps1",
     "deploy:web": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/deploy-web.ps1"
   },

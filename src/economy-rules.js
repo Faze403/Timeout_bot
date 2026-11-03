@@ -4,9 +4,6 @@ const RULES = Object.freeze({
   attendancePoints: Number.MAX_SAFE_INTEGER,
   timeoutPoints: 20,
   timeoutRewardsPerDay: 3,
-  minimumBet: 10,
-  // The doubled payout must remain an exactly representable integer.
-  maximumBet: Math.floor(Number.MAX_SAFE_INTEGER / 2),
   drawCost: 100,
   drawRange: 800_000,
   rarePrizeGate: 100_000_000_000_000,

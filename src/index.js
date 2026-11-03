@@ -5,8 +5,8 @@ const { handleStatsInteraction, isLeaderboardButton } = require('./stats-ui');
 const { EconomyStore } = require('./economy-store');
 const { ECONOMY_COMMANDS, createEconomyHandler } = require('./economy-ui');
 const { withMemberLock } = require('./economy-rules');
-const { STOCK_COMMANDS } = require('./stock-ui');
-const { createMarketPublisher } = require('./market-publisher');
+const { WEAPON_COMMANDS, createWeaponHandler } = require('./weapon-ui');
+const { createWeaponPublisher, createSnapshotReader } = require('./weapon-publisher');
 const envPath = path.resolve(__dirname, '..', '.env');
 require('dotenv').config({ path: envPath });
 
@@ -35,7 +35,7 @@ const OWNER_EXEMPTION_MESSAGES = [
 ];
 const MAX_TIMEOUT_MS = 28 * 24 * 60 * 60 * 1000;
 const COMMAND_NAME = 'to';
-const MY_TIMEOUT_COMMAND_NAME = '내타임아웃';
+const MY_TIMEOUT_COMMAND_NAME = '내프로필';
 const LEADERBOARD_COMMAND_NAME = '타임아웃랭킹';
 const TIMEOUT_COMMAND = new SlashCommandBuilder()
   .setName(COMMAND_NAME)
@@ -52,7 +52,7 @@ const TIMEOUT_COMMAND = new SlashCommandBuilder()
   );
 const MY_TIMEOUT_COMMAND = new SlashCommandBuilder()
   .setName(MY_TIMEOUT_COMMAND_NAME)
-  .setDescription('이 서버에서 본인이 랜덤 타임아웃에 걸린 횟수와 순위를 확인합니다.')
+  .setDescription('현재 무기, 판매가, 포인트와 누적 타임아웃 횟수·순위를 확인합니다.')
   .setDefaultMemberPermissions(null);
 const LEADERBOARD_COMMAND = new SlashCommandBuilder()
   .setName(LEADERBOARD_COMMAND_NAME)
@@ -74,10 +74,13 @@ const client = new Client({
   intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages],
 });
 const timeoutStats = new TimeoutStatsStore(path.resolve(__dirname, '..', 'data', 'timeout-counts.json'));
-let marketPublisher;
-const economyStore = new EconomyStore(path.resolve(__dirname, '..', 'data', 'economy.json'));
+let weaponPublisher;
+const economyStore = new EconomyStore(path.resolve(__dirname, '..', 'data', 'economy.json'), {
+  onUpdate: () => { void weaponPublisher?.publish(); },
+});
 const economy = createEconomyHandler(economyStore);
-const closedMarketCommands = new Set(STOCK_COMMANDS.map((command) => command.name));
+const weapon = createWeaponHandler(economyStore, timeoutStats);
+const closedMarketCommands = new Set(['코인시세', '매수', '매도', '내코인']);
 
 function parseTimeoutDuration(input) {
   const normalized = input.trim().toLowerCase();
@@ -109,6 +112,7 @@ async function registerGuildCommands(guild) {
       TIMEOUT_COMMAND.toJSON(),
       MY_TIMEOUT_COMMAND.toJSON(),
       LEADERBOARD_COMMAND.toJSON(),
+      ...WEAPON_COMMANDS.map((command) => command.toJSON()),
       ...ECONOMY_COMMANDS.map((command) => command.toJSON()),
     ]);
     await economy.recoverTimeoutPrizes(guild);
@@ -160,11 +164,10 @@ async function announceLottoKick(channel, user, isOwner) {
 client.once(Events.ClientReady, (readyClient) => {
   // eslint-disable-next-line no-console
   console.log(`Logged in as ${readyClient.user.tag}`);
-  marketPublisher = createMarketPublisher(economyStore, {
+  weaponPublisher = createWeaponPublisher(createSnapshotReader(readyClient, economyStore), {
     url: process.env.MARKET_PUBLISH_URL, secret: process.env.MARKET_PUBLISH_SECRET,
   });
-  // Keep the last prices and holdings frozen, and close any configured public site.
-  void marketPublisher?.stop();
+  weaponPublisher?.start();
 
   readyClient.guilds.cache.forEach((guild) => {
     void registerGuildCommands(guild);
@@ -204,7 +207,15 @@ async function processRandomMessage(message) {
 
   try {
     if (isOwner) {
-      await announceOwnerExemption(message.channel, message.author, TIMEOUT_PROBABILITY_NOTICE);
+      let countNotice = '타임아웃 횟수 1회가 기록되었습니다. 강화에 사용할 수 있습니다.';
+      try {
+        // Discord cannot timeout its guild owner, but the random win still earns a usable count.
+        timeoutStats.recordTimeout(message.guild.id, message.author.id);
+      } catch (error) {
+        console.error('Failed to save owner random timeout count:', error);
+        countNotice = '타임아웃 횟수 저장에 실패했습니다. 이번 당첨 기록은 추가되지 않았습니다.';
+      }
+      await announceOwnerExemption(message.channel, message.author, [TIMEOUT_PROBABILITY_NOTICE, countNotice].join('\n'));
       return;
     }
 
@@ -278,8 +289,13 @@ client.on(Events.InteractionCreate, async (interaction) => {
     return;
   }
   if (await economy.handle(interaction)) return;
+  if (await weapon(interaction)) return;
+  if (interaction.isChatInputCommand?.() && interaction.commandName === '내타임아웃') {
+    await interaction.reply({ content: '명령어가 /내프로필로 변경되었습니다. 무기와 타임아웃 기록을 함께 확인하세요.', flags: MessageFlags.Ephemeral });
+    return;
+  }
   if (interaction.isButton?.() && isLeaderboardButton(interaction.customId)) {
-    await handleStatsInteraction(interaction, timeoutStats);
+    await handleStatsInteraction(interaction, timeoutStats, { economyStore });
     return;
   }
   if (!interaction.isChatInputCommand()) return;
@@ -293,7 +309,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
   }
 
   if (interaction.commandName !== COMMAND_NAME) {
-    await handleStatsInteraction(interaction, timeoutStats);
+    await handleStatsInteraction(interaction, timeoutStats, { economyStore });
     return;
   }
 
@@ -387,7 +403,7 @@ if (process.env.MARKET_PUBLISH_URL && process.env.MARKET_PUBLISH_SECRET) {
     if (shuttingDown) return;
     shuttingDown = true;
     client.destroy();
-    await marketPublisher?.stop();
+    await weaponPublisher?.stop();
     process.exit(signal === 'SIGINT' ? 130 : 0);
   };
   process.once('SIGINT', () => { void shutdown('SIGINT'); });
