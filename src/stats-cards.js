@@ -98,7 +98,7 @@ function baseCanvas(height) {
   return { canvas, ctx };
 }
 
-async function renderPersonalCard({ profile, count, rank, weapon, balance = 0 }) {
+async function renderPersonalCard({ profile, count, rank, weapon, balance = 0, weaponServiceClosed = false }) {
   const avatar = await fetchAvatar(profile.avatarURL);
   const { canvas, ctx } = baseCanvas(weapon ? 384 : 288);
   drawAvatar(ctx, profile, avatar, 40, 56, 176);
@@ -120,7 +120,9 @@ async function renderPersonalCard({ profile, count, rank, weapon, balance = 0 })
   }
   if (weapon) {
     text(ctx, `앵무새의 검 +${weapon.level}강`, 40, 302, 36, COLORS.accent, 700, 880);
-    text(ctx, weapon.level ? `판매가 ${number(weaponSalePrice(weapon.level))}P` : '0강은 판매 불가', 920, 302, 24, COLORS.muted, 500, 460, 'right');
+    const detail = weaponServiceClosed ? '강화 종료 기록'
+      : weapon.level ? `판매가 ${number(weaponSalePrice(weapon.level))}P` : '0강은 판매 불가';
+    text(ctx, detail, 920, 302, 24, COLORS.muted, 500, 460, 'right');
     text(ctx, `포인트 ${number(balance)}P`, 40, 350, 24, COLORS.text, 500, 880);
   }
   return canvas.encode('png');

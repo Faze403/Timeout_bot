@@ -14,7 +14,8 @@ function fixture(t, level = 10) {
   const file = path.join(directory, 'economy.json'); const store = new EconomyStore(file);
   store.transact('guild', 'member', 'fixture', 'seed', new Date(), wallet => {
     wallet.balance = 1000;
-    wallet.weapon = { level, attempts: 30, timeoutsSpent: 4 };
+    wallet.weapon = { level, attempts: 30, timeoutsSpent: 4,
+      pointsSpent: 100 * (2 ** level - 1) + 500, pointsSpentComplete: true };
     return {};
   });
   const harness = createHarness({ economyStore: store });
@@ -40,11 +41,16 @@ test('sale prices increase at every stage, sellable weapons pay once, reset to z
   const result = store.sellWeapon('guild', 'member', 'sale', before);
   assert.equal(result.payout, weaponSalePrice(16)); assert.equal(result.balance, 1000 + result.payout);
   const restarted = new EconomyStore(file);
-  assert.deepEqual(restarted.getWeapon('guild', 'member', 10), { level: 0, attempts: 30, timeoutsSpent: 4, timeoutsAvailable: 6 });
+  assert.deepEqual(restarted.getWeapon('guild', 'member', 10), {
+    level: 0, attempts: 30, timeoutsSpent: 4, pointsSpent: 0, pointsSpentComplete: true, timeoutsAvailable: 6,
+  });
   assert.equal(restarted.getWallet('guild', 'member').receipts.at(-1).type, 'weapon-sell');
   assert.throws(() => restarted.sellWeapon('guild', 'member', 'sale', before), /이미 처리/);
   assert.throws(() => restarted.sellWeapon('guild', 'member', 'again'), /0강/);
   assert.equal(restarted.getWeapon('other', 'member').level, 0);
+  const fresh = restarted.enhanceWeapon('guild', 'member', 10, 'fresh', new Date(), () => 0);
+  assert.equal(fresh.pointsSpent, 100);
+  assert.equal(fresh.pointsSpentComplete, true);
 });
 
 test('zero-level sales, stale quotes, balance overflow and save failure preserve money and the weapon', (t) => {

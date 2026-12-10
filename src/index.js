@@ -52,7 +52,7 @@ const TIMEOUT_COMMAND = new SlashCommandBuilder()
   );
 const MY_TIMEOUT_COMMAND = new SlashCommandBuilder()
   .setName(MY_TIMEOUT_COMMAND_NAME)
-  .setDescription('현재 무기, 판매가, 포인트와 누적 타임아웃 횟수·순위를 확인합니다.')
+  .setDescription('포인트와 누적 타임아웃 횟수·순위를 확인합니다.')
   .setDefaultMemberPermissions(null);
 const LEADERBOARD_COMMAND = new SlashCommandBuilder()
   .setName(LEADERBOARD_COMMAND_NAME)
@@ -112,7 +112,7 @@ async function registerGuildCommands(guild) {
       TIMEOUT_COMMAND.toJSON(),
       MY_TIMEOUT_COMMAND.toJSON(),
       LEADERBOARD_COMMAND.toJSON(),
-      ...WEAPON_COMMANDS.map((command) => command.toJSON()),
+      ...(economyStore.weaponServiceClosed ? [] : WEAPON_COMMANDS.map((command) => command.toJSON())),
       ...ECONOMY_COMMANDS.map((command) => command.toJSON()),
     ]);
     await economy.recoverTimeoutPrizes(guild);
@@ -167,7 +167,8 @@ client.once(Events.ClientReady, (readyClient) => {
   weaponPublisher = createWeaponPublisher(createSnapshotReader(readyClient, economyStore), {
     url: process.env.MARKET_PUBLISH_URL, secret: process.env.MARKET_PUBLISH_SECRET,
   });
-  weaponPublisher?.start();
+  if (economyStore.weaponServiceClosed) void weaponPublisher?.stop();
+  else weaponPublisher?.start();
 
   readyClient.guilds.cache.forEach((guild) => {
     void registerGuildCommands(guild);
@@ -207,7 +208,7 @@ async function processRandomMessage(message) {
 
   try {
     if (isOwner) {
-      let countNotice = '타임아웃 횟수 1회가 기록되었습니다. 강화에 사용할 수 있습니다.';
+      let countNotice = '타임아웃 횟수 1회가 기록되었습니다.';
       try {
         // Discord cannot timeout its guild owner, but the random win still earns a usable count.
         timeoutStats.recordTimeout(message.guild.id, message.author.id);
@@ -291,7 +292,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
   if (await economy.handle(interaction)) return;
   if (await weapon(interaction)) return;
   if (interaction.isChatInputCommand?.() && interaction.commandName === '내타임아웃') {
-    await interaction.reply({ content: '명령어가 /내프로필로 변경되었습니다. 무기와 타임아웃 기록을 함께 확인하세요.', flags: MessageFlags.Ephemeral });
+    await interaction.reply({ content: '명령어가 /내프로필로 변경되었습니다. 포인트와 타임아웃 기록을 확인하세요.', flags: MessageFlags.Ephemeral });
     return;
   }
   if (interaction.isButton?.() && isLeaderboardButton(interaction.customId)) {

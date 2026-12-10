@@ -6,7 +6,7 @@ const { drawPrizeCounts, distributeTargets } = require('./draw-sampler');
 const { applyPointEvents } = require('./draw-events');
 // Read-only compatibility for season 1 saves; no coin trading or price updates.
 const { validHoldings, validMarket } = require('./legacy-market-data');
-const { emptyWeapon, validWeapon, enhancementStep, weaponSalePrice } = require('./weapon-rules');
+const { emptyWeapon, validWeapon, enhancementStep, weaponSalePrice, WEAPON_CLOSED_NOTICE } = require('./weapon-rules');
 
 class EconomyError extends Error {}
 const emptyWallet = () => ({
@@ -17,13 +17,39 @@ const isObject = (value) => value !== null && typeof value === 'object' && !Arra
 const natural = (value) => Number.isSafeInteger(value) && value >= 0;
 const isDay = (value) => value === null || (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value));
 
+function weaponSpending(wallet) {
+  const weapon = wallet.weapon;
+  if (weapon.level === 0) return { pointsSpent: 0, pointsSpentComplete: true };
+  if (weapon.pointsSpent !== undefined) {
+    return { pointsSpent: weapon.pointsSpent, pointsSpentComplete: weapon.pointsSpentComplete };
+  }
+  // Recover legacy spending only as far as the retained receipts prove this run.
+  let level = weapon.level;
+  let pointsSpent = 0;
+  for (let index = wallet.receipts.length - 1; index >= 0; index--) {
+    const receipt = wallet.receipts[index];
+    if (receipt.type === 'weapon-sell') break;
+    if (receipt.type !== 'weapon-enhance') continue;
+    if (receipt.level !== level || !Number.isInteger(receipt.previousLevel)
+      || receipt.previousLevel < 0 || receipt.previousLevel > level || !natural(-receipt.delta) || receipt.delta === 0) break;
+    if (!natural(pointsSpent - receipt.delta)) throw new EconomyError('강화 기록이 저장 가능한 범위를 벗어납니다.');
+    pointsSpent -= receipt.delta;
+    level = receipt.previousLevel;
+    if (level === 0) return { pointsSpent, pointsSpentComplete: true };
+  }
+  return { pointsSpent, pointsSpentComplete: false };
+}
+
 function validData(data) {
   return isObject(data) && data.version === 1 && isObject(data.guilds)
+    && (data.weaponServiceClosedAt === undefined || (typeof data.weaponServiceClosedAt === 'string'
+      && Number.isFinite(Date.parse(data.weaponServiceClosedAt))))
     && (data.stockMarket === undefined || validMarket(data.stockMarket))
     && Object.values(data.guilds).every((guild) => isObject(guild) && isObject(guild.users)
       && isObject(guild.prizes)
       && Object.values(guild.users).every((wallet) => isObject(wallet)
         && validWeapon(wallet.weapon)
+        && (wallet.weaponRefundPending === undefined || natural(wallet.weaponRefundPending))
         && validHoldings(wallet.stocks)
         && ['balance', 'attendanceCount', 'timeoutRewards', 'shields'].every((key) => natural(wallet[key]))
         && wallet.timeoutRewards <= RULES.timeoutRewardsPerDay
@@ -53,6 +79,11 @@ class EconomyStore {
       throw new Error(`Failed to load economy from ${filePath}; the file has not been overwritten.`, { cause: error });
     }
     if (!validData(this.data)) throw new Error(`Invalid economy in ${filePath}; the file has not been overwritten.`);
+    for (const guild of Object.values(this.data.guilds)) {
+      for (const wallet of Object.values(guild.users)) {
+        if (wallet.weapon && wallet.weapon.pointsSpent === undefined) Object.assign(wallet.weapon, weaponSpending(wallet));
+      }
+    }
   }
 
   save(next) {
@@ -79,7 +110,40 @@ class EconomyStore {
     return { ...weapon, timeoutsAvailable: Math.max(0, timeoutTotal - weapon.timeoutsSpent) };
   }
 
+  get weaponServiceClosed() { return this.data.weaponServiceClosedAt !== undefined; }
+
+  closeWeaponService(settlements, now = new Date()) {
+    if (this.weaponServiceClosed) return [];
+    const next = structuredClone(this.data);
+    const at = now.toISOString();
+    const refunds = [];
+    for (const { guildId, userId, attempts, lastRequestId, pointsSpent, saleProceeds } of settlements) {
+      const wallet = next.guilds[guildId]?.users[userId];
+      if (!wallet?.weapon?.attempts || wallet.weapon.attempts !== attempts || wallet.weapon.lastRequestId !== lastRequestId
+        || !natural(pointsSpent) || !natural(saleProceeds) || wallet.weaponRefundPending !== undefined
+        || pointsSpent < (wallet.weapon.pointsSpent ?? 0) || saleProceeds > pointsSpent) {
+        throw new EconomyError('강화 환불 내역이 현재 저장 기록과 일치하지 않습니다.');
+      }
+      const amount = pointsSpent - saleProceeds;
+      const credited = Math.min(amount, Number.MAX_SAFE_INTEGER - wallet.balance);
+      wallet.balance += credited;
+      wallet.weaponRefundPending = amount - credited;
+      wallet.receipts.push({ id: randomUUID(), type: 'weapon-refund', delta: credited, balance: wallet.balance,
+        at, pointsSpent, saleProceeds, amount, pending: wallet.weaponRefundPending });
+      wallet.receipts = wallet.receipts.slice(-100);
+      refunds.push({ guildId, userId, amount, credited, pending: wallet.weaponRefundPending });
+    }
+    if (Object.values(next.guilds).some((guild) => Object.values(guild.users)
+      .some((wallet) => wallet.weapon?.attempts && wallet.weaponRefundPending === undefined))) {
+      throw new EconomyError('정산되지 않은 강화 기록이 있습니다.');
+    }
+    next.weaponServiceClosedAt = at;
+    this.save(next);
+    return refunds;
+  }
+
   enhanceWeapon(guildId, userId, timeoutTotal, id, now = new Date(), randomInteger = randomInt) {
+    if (this.weaponServiceClosed) throw new EconomyError(WEAPON_CLOSED_NOTICE);
     if (!natural(timeoutTotal)) throw new EconomyError('타임아웃 기록을 확인할 수 없습니다.');
     return this.transact(guildId, userId, 'weapon-enhance', id, now, (wallet, guild) => {
       this.assertNoPendingTimeout(guild, userId);
@@ -90,22 +154,28 @@ class EconomyStore {
       if (wallet.balance < step.pointCost) throw new EconomyError(`강화에는 ${step.pointCost.toLocaleString('ko-KR')}P가 필요합니다. /출석으로 포인트를 받아 주세요.`);
       const available = Math.max(0, timeoutTotal - weapon.timeoutsSpent);
       if (available < step.timeoutCost) throw new EconomyError(`${step.targetLevel}강 도전에는 타임아웃 ${step.timeoutCost}회가 필요합니다. 현재 ${available}회 사용 가능합니다.`);
-      if (!natural(weapon.attempts + 1) || !natural(weapon.timeoutsSpent + step.timeoutCost)) throw new EconomyError('강화 기록이 저장 가능한 범위를 벗어납니다.');
+      const spending = weaponSpending(wallet);
+      const pointsSpent = spending.pointsSpent + step.pointCost;
+      if (!natural(weapon.attempts + 1) || !natural(weapon.timeoutsSpent + step.timeoutCost)
+        || !natural(pointsSpent)) throw new EconomyError('강화 기록이 저장 가능한 범위를 벗어납니다.');
       const roll = randomInteger(100);
       if (!Number.isInteger(roll) || roll < 0 || roll >= 100) throw new Error('Invalid enhancement random sample.');
       const previousLevel = weapon.level;
       const succeeded = roll < step.successPercent;
       wallet.balance -= step.pointCost;
-      weapon.level = succeeded ? previousLevel + 1 : step.timeoutCost > 0 ? 0 : previousLevel;
+      weapon.level = succeeded ? previousLevel + 1 : previousLevel;
       weapon.attempts += 1;
       weapon.timeoutsSpent += step.timeoutCost;
+      weapon.pointsSpent = pointsSpent;
+      weapon.pointsSpentComplete = spending.pointsSpentComplete;
       if (id) weapon.lastRequestId = id;
       return { ...step, previousLevel, level: weapon.level, succeeded, timeoutsSpent: weapon.timeoutsSpent,
-        timeoutsAvailable: available - step.timeoutCost };
+        timeoutsAvailable: available - step.timeoutCost, pointsSpent, pointsSpentComplete: spending.pointsSpentComplete };
     });
   }
 
   sellWeapon(guildId, userId, id, expectedWeapon, now = new Date()) {
+    if (this.weaponServiceClosed) throw new EconomyError(WEAPON_CLOSED_NOTICE);
     return this.transact(guildId, userId, 'weapon-sell', id, now, (wallet, guild) => {
       this.assertNoPendingTimeout(guild, userId);
       const weapon = wallet.weapon ??= emptyWeapon();
@@ -118,6 +188,8 @@ class EconomyStore {
       if (!natural(wallet.balance + payout)) throw new EconomyError('판매 후 포인트가 저장 한도를 넘습니다. 포인트를 사용한 뒤 다시 판매해 주세요.');
       wallet.balance += payout;
       weapon.level = 0;
+      weapon.pointsSpent = 0;
+      weapon.pointsSpentComplete = true;
       // Earned timeout totals and already-spent counts never get refunded by a sale.
       return { soldLevel, payout, level: 0 };
     });
@@ -153,6 +225,18 @@ class EconomyStore {
     wallet.receipts.push({ id: id ?? randomUUID(), type, delta: wallet.balance - before,
       balance: wallet.balance, at: now.toISOString(), ...result });
     wallet.receipts = wallet.receipts.slice(-100);
+    if (this.weaponServiceClosed && ['draw', 'transfer-out'].includes(type)) {
+      for (const [accountId, account] of Object.entries(guild.users)) {
+        const previousBalance = this.data.guilds[guildId]?.users[accountId]?.balance ?? 0;
+        if (!account.weaponRefundPending || account.balance >= previousBalance) continue;
+        const delta = Math.min(account.weaponRefundPending, Number.MAX_SAFE_INTEGER - account.balance);
+        account.balance += delta;
+        account.weaponRefundPending -= delta;
+        account.receipts.push({ id: randomUUID(), type: 'weapon-refund', delta, balance: account.balance,
+          at: now.toISOString(), pending: account.weaponRefundPending });
+        account.receipts = account.receipts.slice(-100);
+      }
+    }
     this.save(next);
     return { ...result, balance: wallet.balance };
   }

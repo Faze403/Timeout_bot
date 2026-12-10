@@ -60,6 +60,8 @@ test('waiting, offline and initial API failure are explained without invented da
   const empty = await page('empty'); assert.match(empty.document.querySelector('#empty').textContent, /아직 무기 현황/);
   const offline = await page('closed'); assert.match(offline.document.querySelector('#sync-status').textContent, /마지막 기록/);
   assert.equal(offline.document.querySelector('#notice').hidden, false);
+  assert.match(offline.document.querySelector('h1').textContent, /무기 강화 서비스 종료/);
+  assert.match(offline.document.querySelector('#guide').textContent, /포인트 환불 안내/);
   const error = await page('error'); assert.match(error.document.querySelector('#error').textContent, /불러오지 못/);
   assert.equal(error.document.querySelectorAll('.member').length, 0);
 });

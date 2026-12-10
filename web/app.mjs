@@ -37,7 +37,7 @@ function render() {
   }));
   $('#result-count').textContent = `${number(filtered.length)}개`;
   $('#empty').hidden = filtered.length > 0;
-  $('#empty').textContent = !snapshot ? '아직 무기 현황이 도착하지 않았어요. 봇이 연결되면 기본 0강 무기부터 표시됩니다.' : !members.length ? '이 서버에는 표시할 멤버가 없습니다.' : '검색 조건에 맞는 무기가 없습니다.';
+  $('#empty').textContent = !snapshot ? '아직 무기 현황 기록을 불러올 수 없어요.' : !members.length ? '이 서버에는 표시할 멤버가 없습니다.' : '검색 조건에 맞는 무기가 없습니다.';
   $('#pagination').hidden = pages <= 1;
   $('#page-label').textContent = `${page} / ${pages}`;
   $('#previous').disabled = page === 1; $('#next').disabled = page === pages;
@@ -45,7 +45,7 @@ function render() {
   $('#sync-status').textContent = status === 'open' ? '실시간 동기화' : status === 'closed' ? '마지막 기록' : '첫 동기화 대기';
   $('#sync-status').className = status === 'open' ? 'online' : '';
   $('#notice').hidden = status !== 'closed';
-  $('#notice').textContent = '봇과 연결이 잠시 끊겼어요. 마지막으로 저장된 무기 현황을 표시합니다.';
+  $('#notice').textContent = '강화 서비스 종료 시점에 저장된 무기 기록입니다.';
   $('#updated').textContent = snapshot ? `마지막 동기화 ${new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', dateStyle: 'medium', timeStyle: 'short' }).format(snapshot.updatedAt)} KST · 1분마다 확인` : '1분마다 자동으로 새로 확인합니다.';
 }
 async function refresh() {

@@ -53,6 +53,7 @@ const number = (value) => value.toLocaleString('ko-KR');
 const transactionNames = { attendance: '출석', 'timeout-reward': '타임아웃 위로금',
   'weapon-enhance': '무기 강화',
   'weapon-sell': '무기 판매',
+  'weapon-refund': '강화 종료 환불',
   gamble: '도박', draw: '뽑기', 'shield-use': '사면권 사용', 'prize-settle': '경품 처리',
   'admin-add': '포인트 추가', 'admin-remove': '포인트 차감', 'admin-set': '포인트 설정',
   'transfer-out': '포인트 전달', 'transfer-in': '포인트 받음',
@@ -426,7 +427,9 @@ function createEconomyHandler(store, { randomInteger = randomInt, now = () => ne
           const meals = store.getPrizes(guildId, { userId }).filter((prize) => prize.type === 'meal');
           const mealCount = (status) => meals.filter((prize) => prize.status === status)
             .reduce((sum, prize) => sum + BigInt(prize.quantity ?? 1), 0n);
-          await respond(interaction, `**내 포인트: ${number(wallet.balance)}P**\n사면권: ${number(wallet.shields)}장 · 누적 출석: ${number(wallet.attendanceCount)}일\n스팀 게임권: 지급 대기 ${number(claimCount('pending'))}건 / 지급 완료 ${number(claimCount('fulfilled'))}건\n식사권(본인이 사드림): 이행 대기 ${number(mealCount('pending'))}건 / 완료 ${number(mealCount('fulfilled'))}건${pending.length ? '\n⏳ 미처리 타임아웃 당첨이 있습니다. 서버장에게 확인을 요청해 주세요.' : ''}\n\n**최근 거래**\n${receipts.join('\n') || '아직 거래가 없습니다.'}`);
+          const weaponRefund = wallet.weaponRefundPending
+            ? `\n강화 환불 잔여: **${number(wallet.weaponRefundPending)}P** (잔액 상한으로 보관 중입니다. 뽑기·포인트 전달로 잔액이 줄면 자동 지급됩니다.)` : '';
+          await respond(interaction, `**내 포인트: ${number(wallet.balance)}P**${weaponRefund}\n사면권: ${number(wallet.shields)}장 · 누적 출석: ${number(wallet.attendanceCount)}일\n스팀 게임권: 지급 대기 ${number(claimCount('pending'))}건 / 지급 완료 ${number(claimCount('fulfilled'))}건\n식사권(본인이 사드림): 이행 대기 ${number(mealCount('pending'))}건 / 완료 ${number(mealCount('fulfilled'))}건${pending.length ? '\n⏳ 미처리 타임아웃 당첨이 있습니다. 서버장에게 확인을 요청해 주세요.' : ''}\n\n**최근 거래**\n${receipts.join('\n') || '아직 거래가 없습니다.'}`);
         } else if (interaction.commandName === '뽑기') {
           const count = interaction.options.getInteger('연차') ?? 1;
           if (!Number.isSafeInteger(count) || count < 1 || count > Math.floor(Number.MAX_SAFE_INTEGER / RULES.drawCost)) {

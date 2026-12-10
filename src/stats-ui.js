@@ -100,19 +100,22 @@ async function handleStatsInteraction(interaction, store, { logger = console, ec
       const weapon = economyStore?.getWeapon?.(interaction.guild.id, interaction.user.id, count)
         ?? { ...emptyWeapon(), timeoutsAvailable: count };
       const balance = economyStore?.getWallet?.(interaction.guild.id, interaction.user.id)?.balance ?? 0;
+      const weaponServiceClosed = economyStore?.weaponServiceClosed;
+      const weaponDetail = weaponServiceClosed ? '강화 종료 기록'
+        : weapon.level ? `판매가: ${number(weaponSalePrice(weapon.level))}P` : '0강은 판매 불가';
       const title = `${profile.displayName}님의 프로필`;
       const embed = new EmbedBuilder().setTitle(title).setColor(0x5865F2)
         .setDescription(`**${WEAPON_NAME} +${weapon.level}강**\n`
           + `누적 랜덤 타임아웃 횟수: **${number(count)}회**\n`
-          + `포인트: **${number(balance)}P** · 판매가: ${weapon.level ? `${number(weaponSalePrice(weapon.level))}P` : '0강은 판매 불가'}`)
+          + `포인트: **${number(balance)}P** · ${weaponDetail}`)
         .addFields(
           { name: '서버 내 순위', value: rankLabel, inline: true },
         );
       if (profile.avatarURL) embed.setThumbnail(profile.avatarURL);
       await sendCard(interaction, {
         embed, logger, filename: 'weapon-profile.png',
-        alt: `${title} · ${WEAPON_NAME} +${weapon.level}강 · 누적 랜덤 타임아웃 ${number(count)}회 · 서버 내 ${rankLabel} · 포인트 ${number(balance)}P · ${weapon.level ? `판매가 ${number(weaponSalePrice(weapon.level))}P` : '0강은 판매 불가'}`,
-        render: () => renderPersonalCard({ profile, count, rank: entry?.rank, weapon, balance }),
+        alt: `${title} · ${WEAPON_NAME} +${weapon.level}강 · 누적 랜덤 타임아웃 ${number(count)}회 · 서버 내 ${rankLabel} · 포인트 ${number(balance)}P · ${weaponDetail}`,
+        render: () => renderPersonalCard({ profile, count, rank: entry?.rank, weapon, balance, weaponServiceClosed }),
       });
       return;
     }

@@ -2,10 +2,10 @@ const { randomInt, randomUUID } = require('node:crypto');
 const { SlashCommandBuilder, MessageFlags, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
 const { withMemberLock, RULES } = require('./economy-rules');
 const { EconomyError } = require('./economy-store');
-const { WEAPON_NAME, ENHANCEMENT_STEPS, weaponSalePrice } = require('./weapon-rules');
+const { WEAPON_NAME, WEAPON_CLOSED_NOTICE, ENHANCEMENT_STEPS, weaponSalePrice } = require('./weapon-rules');
 
 const WEAPON_COMMANDS = [
-  new SlashCommandBuilder().setName('강화').setDescription('포인트로 무기를 강화합니다. 실패 시 단계 유지, 16강 도전부터 타임아웃 횟수 소모·실패 시 0강.'),
+  new SlashCommandBuilder().setName('강화').setDescription('포인트로 무기를 강화합니다. 모든 단계에서 실패 시 단계 유지, 16강 도전부터 타임아웃 횟수 소모.'),
   new SlashCommandBuilder().setName('강화확률').setDescription('1~20강의 성공 확률·강화 비용·무기 판매가를 확인합니다.'),
   new SlashCommandBuilder().setName('무기판매').setDescription('현재 무기의 판매가를 확인하고, 판매 후 기본 0강 무기로 돌아갑니다.'),
 ].map((command) => command.setDMPermission(false).setDefaultMemberPermissions(null));
@@ -29,6 +29,7 @@ function createWeaponHandler(store, stats, { randomInteger = randomInt, now = Da
     const saleButton = isSaleButton(interaction);
     if (!saleButton && (!interaction.isChatInputCommand?.() || !WEAPON_COMMANDS.some((c) => c.name === interaction.commandName))) return false;
     try {
+      if (store.weaponServiceClosed) throw new EconomyError(WEAPON_CLOSED_NOTICE);
       if (!interaction.guild) {
         await interaction.reply({ content: '이 명령어는 서버에서만 사용할 수 있습니다.', flags: MessageFlags.Ephemeral });
         return true;
@@ -59,7 +60,7 @@ function createWeaponHandler(store, stats, { randomInteger = randomInt, now = Da
         await interaction.reply({ content: `**${WEAPON_NAME} · 강화 확률표 / 판매가**\n`
           + ENHANCEMENT_STEPS.map((step) => `${step.targetLevel}강: ${step.successPercent}% · ${number(step.pointCost)}P`
             + (step.timeoutCost ? ` · 타임아웃 ${step.timeoutCost}회` : '') + ` · 판매 ${number(weaponSalePrice(step.targetLevel))}P`).join('\n')
-          + '\n\n15강 도전까지는 실패해도 현재 강화 단계가 유지됩니다. 16강 도전부터는 실패하면 0강으로 돌아갑니다. 비용은 성공·실패 모두 소모합니다. 판매하면 포인트를 받고 0강으로 돌아갑니다. 0강은 판매 불가, 최대 20강입니다.',
+          + '\n\n모든 단계에서 강화에 실패해도 현재 강화 단계가 유지됩니다. 16강 도전부터는 타임아웃 횟수도 소모합니다. 비용은 성공·실패 모두 소모합니다. 판매하면 포인트를 받고 0강으로 돌아갑니다. 0강은 판매 불가, 최대 20강입니다.',
         flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
         return true;
       }
@@ -85,13 +86,18 @@ function createWeaponHandler(store, stats, { randomInteger = randomInt, now = Da
         const total = stats.getGuildStats(interaction.guild.id).entries.find((e) => e.userId === interaction.user.id)?.count ?? 0;
         result = store.enhanceWeapon(interaction.guild.id, interaction.user.id, total, interaction.id, new Date(now()), randomInteger);
       });
+      const salePrice = weaponSalePrice(result.level);
+      const lossPercent = result.pointsSpentComplete && result.pointsSpent > 0
+        ? `${((result.pointsSpent - salePrice) / result.pointsSpent * 100).toFixed(2)}%` : null;
       await announce(interaction, `<@${interaction.user.id}> **${WEAPON_NAME} · 강화 ${result.succeeded ? '성공!' : '실패'}**\n`
         + `${result.previousLevel}강 → **${result.level}강** · 성공 확률 ${result.successPercent}%\n`
         + `사용: **${number(result.pointCost)}P**${result.timeoutCost ? ` · 타임아웃 **${result.timeoutCost}회**` : ''}\n`
+        + `마지막 0강 이후 누적 사용: **${result.pointsSpentComplete ? '' : '최소 '}${number(result.pointsSpent)}P**${result.pointsSpentComplete ? '' : ' (이전 기록 일부 누락)'}\n`
+        + `현재 무기 판매가: **${number(salePrice)}P**${result.level === 0 ? ' (0강은 판매 불가)' : ''}\n`
+        + `판매 시 손해율: **${lossPercent ?? '계산 불가'}**${result.pointsSpentComplete ? '' : ' (이전 기록 일부 누락)'}\n`
         + `잔액: ${number(result.balance)}P · 사용 가능한 타임아웃: ${number(result.timeoutsAvailable)}회\n`
         + (result.level === 20 ? '최대 20강 달성! 축하합니다!' : result.succeeded ? '/내프로필에서 무기와 판매가를 확인하세요.'
-          : result.level === result.previousLevel ? '강화에 실패했지만 현재 강화 단계는 유지됩니다. 비용은 소모되었습니다.'
-            : '강화에 실패하여 0강으로 돌아갔습니다. 비용은 소모되었습니다.'));
+          : '강화에 실패했지만 현재 강화 단계는 유지됩니다. 비용은 소모되었습니다.'));
     } catch (error) {
       if (!(error instanceof EconomyError)) logger.error('Failed to process weapon:', error);
       const content = error instanceof EconomyError ? error.message : '무기 처리 중 오류가 발생했습니다. /내프로필에서 현재 상태를 확인해 주세요.';
